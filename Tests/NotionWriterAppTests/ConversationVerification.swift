@@ -135,6 +135,146 @@ extension AppVerification {
         print("PASS: AppKit import titles and AI tag, link and layout preservation, widget cleanup and cancellation")
     }
 
+    @MainActor static func verifyClipboardFormatting(root: URL) async throws {
+        let state = try Self.state(root: root.appendingPathComponent("clipboard-format"))
+        let writer = WriterWindow(state: state)
+        let html = """
+        <h2>You said:</h2><p>記録して</p>
+        <h2>Claude:</h2><h3>概要</h3><p>先頭 <strong>重要</strong><br><a href="/guide">公式資料</a></p>
+        <ul><li>確認項目</li></ul><pre>let x = 1
+          let y = 2</pre><p>末尾</p>
+        """
+        let text = "You said:\n記録して\nClaude:\n概要\n先頭 重要\n公式資料\n確認項目\nlet x = 1\n  let y = 2\n末尾"
+        let origin = URL(string: "https://example.org/chat")!
+        let imported = await writer.importConversation(.fullText(text, html: html, base: origin))
+        try require(imported, "HTML conversation import failed: " + state.status)
+        let payload = try PagePayload.bodyWithImages(state.draft)
+        try require(containsInOrder(conversationText(payload), ["あなた", "記録して", "Claude", "概要", "公式資料", "末尾"]) &&
+                    conversationLinks(payload) == ["https://example.org/guide"] &&
+                    payload.map { $0["type"] as? String }.contains("bulleted_list_item") &&
+                    payload.contains { $0["type"] as? String == "code" && conversationText([$0]).contains("  let y = 2") },
+                    "Browser HTML lost the visible conversation, heading, list, link, or code indentation")
+
+        let ambiguous = try await ConversationImport.prepare(.fullText("質問: 読みやすさ\n回答: 原文の記録"))
+        try require(conversationText(ambiguous.blocks).contains("質問: 読みやすさ") &&
+                    !ambiguous.blocks.contains { $0["type"] as? String == "heading_2" },
+                    "Ordinary text was mistaken for a conversation")
+        let partial = try await ConversationImport.prepare(.fullText("根拠を読む\n\n末尾も残す",
+            html: "<p><a href='https://example.org/source'>根拠を読む</a></p>"))
+        try require(conversationText(partial.blocks).contains("末尾も残す") &&
+                    conversationLinks(partial.blocks) == ["https://example.org/source"],
+                    "Incomplete HTML overwrote plain text or lost a unique citation")
+        let oneAnswer = try await ConversationImport.prepare(.fullText("結論\n確認する",
+            html: "<h3>結論</h3><ul><li><a href='https://example.org/check'>確認する</a></li></ul>"))
+        try require(oneAnswer.blocks.map { $0["type"] as? String } == ["heading_3", "bulleted_list_item"] &&
+                    conversationText(oneAnswer.blocks) == "結論\n確認する", "Selected answer gained a speaker or lost formatting")
+
+        let googleCopy = """
+        用語の意味は？
+
+        この文章はどんな用語かについて十分な長さで説明した最初の回答です。
+        AI は不正確な情報を表示することがあるため、生成された回答を再確認するようにしてください
+        •
+        参考文献A
+        資料名A
+        要約A
+        すべて表示
+
+        次の例は？
+
+        ここには次に調べた具体的な事例について十分な長さの説明が続いています。
+        AI は不正確な情報を表示することがあるため、生成された回答を再確認するようにしてください
+        •
+        参考文献B
+        資料名B
+        要約B
+        すべて表示
+        """
+        let googleHTML = "<p><a href='https://example.org/a'>資料名A</a></p><p><a href='https://example.org/b'>資料名B</a></p>"
+        let google = try await ConversationImport.prepare(.fullText(googleCopy, html: googleHTML))
+        try require(containsInOrder(conversationText(google.blocks), ["あなた", "用語の意味は？", "AI", "出典", "資料名A",
+                                                                      "あなた", "次の例は？", "AI", "出典", "資料名B"]) &&
+                    conversationLinks(google.blocks) == ["https://example.org/a", "https://example.org/b"] &&
+                    !conversationText(google.blocks).contains("すべて表示"),
+                    "Google AI Mode lost the questions, grouped sources, or their clickable links")
+
+        let window = writer.window!
+        window.orderFrontRegardless()
+        writer.addFullText()
+        guard let sheet = window.attachedSheet, let view = sheet.contentView else {
+            throw CheckFailure.failed("Could not show full-text sheet")
+        }
+        func find<T: NSView>(_ type: T.Type, in view: NSView, where matches: (T) -> Bool) -> T? {
+            if let control = view as? T, matches(control) { return control }
+            if let document = (view as? NSScrollView)?.documentView,
+               let result = find(type, in: document, where: matches) { return result }
+            for child in view.subviews {
+                if let result = find(type, in: child, where: matches) { return result }
+            }
+            return nil
+        }
+        guard let field = find(NSTextView.self, in: view, where: { _ in true }),
+              let confirm = find(NSButton.self, in: view, where: { $0.title == "取り込む" }) else {
+            throw CheckFailure.failed("Could not find full-text controls")
+        }
+        field.string = "  "
+        confirm.performClick(nil)
+        for _ in 0..<100 where !confirm.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        try require(window.attachedSheet === sheet && field.string == "  " && confirm.isEnabled,
+                    "A failed import discarded the pasted text or closed its sheet")
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        clipboard.declareTypes([.string, .html], owner: nil)
+        clipboard.setString("再試行した本文", forType: .string)
+        clipboard.setString("<p><a href='https://example.org/retry'>再試行した本文</a></p>", forType: .html)
+        field.selectAll(nil)
+        try require(field.readSelection(from: clipboard, type: .string), "Failed to paste from the test clipboard")
+        confirm.performClick(nil)
+        for _ in 0..<100 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
+        let afterRetry = try PagePayload.bodyWithImages(state.draft)
+        try require(window.attachedSheet == nil && writer.bodyEditor.string.contains("再試行した本文") &&
+                    conversationLinks(afterRetry).contains("https://example.org/retry"),
+                    "A corrected rich paste did not preserve its link or close the sheet")
+        window.orderOut(nil)
+        print("PASS: clipboard HTML, formatted Notion body, partial HTML fallback, ordinary prose, and sheet retry")
+    }
+
+    @MainActor static func verifyArticleTagAndSendButton(root: URL) async throws {
+        OfflineProtocol.propertyRecallSchema = true
+        defer { OfflineProtocol.propertyRecallSchema = false }
+        let state = try Self.state(root: root.appendingPathComponent("article-tag-and-send"))
+        await state.sync()
+        let writer = WriterWindow(state: state)
+        func sendButton(in view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.title == "送信" { return button }
+            return view.subviews.lazy.compactMap { sendButton(in: $0) }.first
+        }
+        guard let view = writer.window?.contentView, let button = sendButton(in: view) else {
+            throw CheckFailure.failed("Could not find send button")
+        }
+        try require(!button.isEnabled && button.bezelColor == nil, "Empty draft had a blue send button")
+        state.draft.title = "送信できる下書き"
+        writer.update()
+        try require(button.isEnabled && button.bezelColor == .systemBlue, "Ready send button was not blue")
+        state.busy = true
+        writer.update()
+        try require(!button.isEnabled && button.bezelColor == nil, "Busy send button was blue")
+        state.busy = false
+
+        let url = URL(string: "https://example.org/article")!
+        let article = try WebClip.Prepared(title: "記事", blocks: MarkdownBody.blocks("記事の本文"))
+        state.draft.tags = ["reference": ["character"]]
+        await state.addWebContent(.selection("", base: nil, fallback: "記録"), prepare: { _, _, _ in article }) { _ in }
+        try require(state.draft.tags["reference"] == ["character"], "Plain HTML paste applied the article tag")
+        for _ in 0..<2 {
+            await state.addWebContent(.article(url), prepare: { _, _, _ in article }) { _ in }
+        }
+        let reloaded = try Self.state(root: state.store.root)
+        try require(reloaded.draft.tags["reference"] == ["character", "web"],
+                    "Article tag duplicated, replaced other tags, or was not saved")
+        print("PASS: article default tag, other tags retained, and blue send button only when ready")
+    }
+
     @MainActor static func verifyLiveWidgets(_ address: URL, root: URL) async throws {
         OfflineProtocol.conversationSchema = true
         defer { OfflineProtocol.conversationSchema = false }

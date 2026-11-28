@@ -401,20 +401,27 @@ import NotionWriterCore
             status = "画像を\(images.count)枚追加しました"
         } catch { status = error.localizedDescription }
     }
-    func addWebContent(_ source: WebClip.Source, insert: (WebClip.Prepared) throws -> Void) async {
+    func addWebContent(_ source: WebClip.Source,
+                       prepare: (WebClip.Source, URL, Int) async throws -> WebClip.Prepared = { source, root, limit in
+                           try await Task.detached(priority: .userInitiated) {
+                               try await WebClip.prepare(source, root: root, availableImages: limit)
+                           }.value
+                       },
+                       insert: (WebClip.Prepared) throws -> Void) async {
         guard !busy, !importingImages, !changingDestination, !draft.submissionPending else { return }
         importingImages = true
         status = "Webの内容を取り込み中…"
         updated?()
         defer { importingImages = false; updated?() }
         do {
-            let root = store.root
-            let availableImages = 100 - draft.images.count
-            let content = try await Task.detached(priority: .userInitiated) {
-                try await WebClip.prepare(source, root: root, availableImages: availableImages)
-            }.value
+            let content = try await prepare(source, store.root, 100 - draft.images.count)
             guard !content.blocks.isEmpty else { throw WriterError.validation("貼り付ける本文がありません。") }
+            if case .article = source, schema == nil, connection != nil { await sync() }
+            try Task.checkCancellation()
             try insert(content)
+            if case .article = source, let tag = webCollectionTag {
+                selectTag(tag, in: &draft)
+            }
             try flush()
             status = content.skippedImages == 0 ? "Webの内容を取り込みました"
                 : "Webの内容を取り込みました。取得できなかった画像\(content.skippedImages)枚はリンクで残しています。"
@@ -452,13 +459,8 @@ import NotionWriterCore
             } else {
                 missing.append("URL")
             }
-            let matches = visibleSchema.tags.flatMap { property in
-                property.options.filter { $0.name == "ネット収集情報" }.map { (property.id, $0.id) }
-            }
-            if matches.count == 1, let (propertyID, optionID) = matches.first {
-                if !(next.tags[propertyID] ?? []).contains(optionID) {
-                    next.tags[propertyID, default: []].append(optionID)
-                }
+            if let tag = webCollectionTag {
+                selectTag(tag, in: &next)
             } else {
                 missing.append("ネット収集情報")
             }
@@ -482,6 +484,19 @@ import NotionWriterCore
         updated?()
     }
 
+    private var webCollectionTag: (String, String)? {
+        let matches = visibleSchema.tags.flatMap { property in
+            property.options.filter { $0.name == "ネット収集情報" }.map { (property.id, $0.id) }
+        }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    private func selectTag(_ tag: (propertyID: String, optionID: String), in draft: inout Draft) {
+        if !(draft.tags[tag.propertyID] ?? []).contains(tag.optionID) {
+            draft.tags[tag.propertyID, default: []].append(tag.optionID)
+        }
+    }
+
     private var conversationTag: (property: WriterProperty, option: TagOption)? {
         guard let property = visibleSchema.tags.first(where: { $0.name == "雑記" }),
               let option = property.options.first(where: { $0.name == "AI" }) else { return nil }
@@ -490,7 +505,7 @@ import NotionWriterCore
 
     func addConversation(_ source: ConversationImport.Source,
                          loadChat: @escaping @Sendable (ConversationLink) async throws -> Transcript,
-                         insert: (ConversationImport.Prepared) throws -> Void) async -> Bool {
+                         insert: (ConversationImport.Prepared, @escaping (Draft) throws -> Void) throws -> Void) async -> Bool {
         guard !busy, !importingImages, !changingDestination, !draft.submissionPending else { return false }
         importingImages = true
         status = "内容を取り込み中…"
@@ -506,12 +521,14 @@ import NotionWriterCore
                 await sync()
             }
             try Task.checkCancellation()
-            try insert(prepared)
-            if let (property, option) = conversationTag,
-               !(draft.tags[property.id] ?? []).contains(option.id) {
-                draft.tags[property.id, default: []].append(option.id)
+            try insert(prepared) { [self] newDraft in
+                var next = newDraft
+                if let (property, option) = conversationTag {
+                    selectTag((property.id, option.id), in: &next)
+                }
+                next.submissionID = nil
+                try writeEditor(next)
             }
-            try flush()
             status = "本文に取り込みました"
             if let bookmark = prepared.aiStudioBookmark {
                 var next = aiStudioFiles

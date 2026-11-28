@@ -92,6 +92,11 @@ final class BodyEditor: WriterTextView {
 
     @discardableResult
     func insertWebBlocks(_ blocks: NSAttributedString, replacing pasted: NSRange) -> Bool {
+        (try? insertWebBlocks(blocks, replacing: pasted, beforeChange: nil)) ?? false
+    }
+
+    func insertWebBlocks(_ blocks: NSAttributedString, replacing pasted: NSRange,
+                         beforeChange: ((NSAttributedString) throws -> Void)?) throws -> Bool {
         guard !hasMarkedText(), let storage = textStorage, NSMaxRange(pasted) <= storage.length,
               blocks.length > 0 else { return false }
         dismissCommands()
@@ -105,7 +110,7 @@ final class BodyEditor: WriterTextView {
         }
         fragment.append(blocks)
         if end < text.length, text.character(at: end) == 10 { range.length += 1 }
-        guard replace(range, with: fragment) else { return false }
+        guard try replace(range, with: fragment, beforeChange: beforeChange) else { return false }
         typingAttributes = normalAttributes
         return true
     }
@@ -363,12 +368,27 @@ final class BodyEditor: WriterTextView {
 
     @discardableResult
     func replace(_ range: NSRange, with fragment: NSAttributedString) -> Bool {
+        (try? replace(range, with: fragment, beforeChange: nil)) ?? false
+    }
+
+    private func replace(_ range: NSRange, with fragment: NSAttributedString,
+                         beforeChange: ((NSAttributedString) throws -> Void)?) throws -> Bool {
         guard isEditable, let storage = textStorage, NSMaxRange(range) <= storage.length else { return false }
         let manager = undoManager
         manager?.disableUndoRegistration()
         guard shouldChangeText(in: range, replacementString: fragment.string) else {
             manager?.enableUndoRegistration()
             return false
+        }
+        if let beforeChange {
+            let prospective = NSMutableAttributedString(attributedString: storage)
+            prospective.replaceCharacters(in: range, with: fragment)
+            do {
+                try beforeChange(prospective)
+            } catch {
+                manager?.enableUndoRegistration()
+                throw error
+            }
         }
         let previous = storage.attributedSubstring(from: range)
         let newRange = NSRange(location: range.location, length: fragment.length)
