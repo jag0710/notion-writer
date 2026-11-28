@@ -25,6 +25,8 @@ struct Transcript: Sendable {
             case "user": return "あなた"
             case "assistant": return "ChatGPT"
             case "model": return "Google AI Studio"
+            case "claude": return "Claude"
+            case "gemini": return "Gemini"
             default: return "AI"
             }
         }

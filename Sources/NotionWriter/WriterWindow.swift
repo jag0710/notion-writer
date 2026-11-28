@@ -525,6 +525,7 @@ final class WriterPanel: NSPanel {
         let editable = !state.busy && !state.importingImages && !state.changingDestination && !state.draft.submissionPending
         sendButton.isEnabled = editable && bodyLoadError == nil && state.connection != nil &&
             !state.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        sendButton.bezelColor = sendButton.isEnabled ? .systemBlue : nil
         clearButton.isEnabled = state.canClearDraft
     }
 
@@ -720,8 +721,10 @@ final class WriterPanel: NSPanel {
         } else {
             chooseFile = nil
         }
-        fullTextPrompt.show(in: window, url: sourceURL, chooseFile: chooseFile) { [weak self] text in
-            Task { await self?.importConversation(.fullText(text, sourceURL: sourceURL)) }
+        fullTextPrompt.show(in: window, url: sourceURL, chooseFile: chooseFile) { [weak self] text, html, base in
+            guard let self else { return "入力画面を開き直してください。" }
+            let inserted = await importConversation(.fullText(text, sourceURL: sourceURL, html: html, base: base))
+            return inserted ? nil : state.status
         }
     }
 
@@ -784,23 +787,35 @@ final class WriterPanel: NSPanel {
         loadBodyDraft(force: true)
         guard bodyLoadError == nil else { return false }
         let previous = bodyEditor.string
-        let inserted = await state.addConversation(source, loadChat: loadChat) { prepared in
+        let inserted = await state.addConversation(source, loadChat: loadChat) { prepared, commit in
             guard bodyEditor.string == previous else {
                 throw WriterError.validation("本文が変わりました。もう一度取り込んでください。")
             }
             let fragment = MarkdownPreview.render(prepared.blocks, font: bodyEditor.baseFont, transcript: true)
             let end = NSRange(location: previous.utf16.count, length: 0)
             bodyEditor.isEditable = true
-            guard bodyEditor.insertWebBlocks(fragment, replacing: end) else {
+            resettingDraft = true
+            defer { resettingDraft = false }
+            guard try bodyEditor.insertWebBlocks(fragment, replacing: end, beforeChange: { [self] storage in
+                let document = BodyDocument.read(storage)
+                var next = state.draft
+                next.body = storage.string
+                next.bodyFormat = .markdown
+                next.formattedBody = try JSONSerialization.data(withJSONObject: document.blocks, options: [.sortedKeys])
+                next.usesTranscriptLayout = true
+                if !titleEditor.hasMarkedText(), next.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    next.title = prepared.title
+                }
+                if let url = prepared.url, let property = state.sourceURLProperty {
+                    next.urls[property.id] = url.absoluteString
+                }
+                try commit(next)
+            }) else {
                 throw WriterError.validation("取り込んだ内容を本文に追加できませんでした。")
             }
-            state.draft.usesTranscriptLayout = true
-            if !titleEditor.hasMarkedText(), state.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                state.draft.title = prepared.title
-            }
-            if let url = prepared.url, let property = state.sourceURLProperty {
-                state.draft.urls[property.id] = url.absoluteString
-            }
+            loadedBody = state.draft.body
+            loadedBlocks = state.draft.formattedBody
+            loadedFormat = state.draft.bodyFormat
             bodyExpanded = true
             updateBodyPresentation()
             if window?.isKeyWindow == true {

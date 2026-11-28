@@ -4,7 +4,7 @@ import NotionWriterCore
 enum ConversationImport {
     enum Source: Sendable {
         case url(URL)
-        case fullText(String, sourceURL: URL? = nil)
+        case fullText(String, sourceURL: URL? = nil, html: String? = nil, base: URL? = nil)
         case aiStudio(url: URL, file: URL, remember: Bool)
     }
 
@@ -19,6 +19,7 @@ enum ConversationImport {
         let transcript: Transcript
         let url: URL?
         var bookmark: AIStudioAccess.Bookmark?
+        var clipboardHTML: (String, URL?)?
         switch source {
         case .url(let original):
             let link = try ConversationLink(original)
@@ -27,7 +28,7 @@ enum ConversationImport {
             }
             transcript = try await loadChat(link)
             url = original
-        case .fullText(let text, let sourceURL):
+        case .fullText(let text, let sourceURL, let html, let base):
             guard text.utf8.count <= 10 * 1024 * 1024 else {
                 throw WriterError.validation("貼り付ける内容を分けて、もう一度取り込んでください。")
             }
@@ -39,6 +40,7 @@ enum ConversationImport {
             }
             transcript = try FullTextImport.transcript(text, assistantRole: role)
             url = sourceURL
+            if let html { clipboardHTML = (html, base ?? sourceURL) }
         case .aiStudio(let original, let file, let remember):
             guard case .aiStudio(let id) = try ConversationLink(original) else {
                 throw WriterError.validation("Google AI Studioの対話URLを確認してください。")
@@ -50,7 +52,10 @@ enum ConversationImport {
             url = original
         }
         try Task.checkCancellation()
-        let blocks = try transcript.blocks()
+        let plainBlocks = try transcript.blocks()
+        let blocks = clipboardHTML.map {
+            FullTextFormatting.blocks(from: $0.0, base: $0.1, transcript: transcript, plain: plainBlocks)
+        } ?? plainBlocks
         guard !blocks.isEmpty else { throw WriterError.validation("取り込める本文がありません。") }
         return Prepared(blocks: blocks, title: transcript.suggestedTitle(from: blocks), url: url, aiStudioBookmark: bookmark)
     }

@@ -166,9 +166,23 @@ enum FullTextImport {
         return output.joined(separator: "\n").trimmingCharacters(in: .newlines)
     }
 
+    private static let userLabels = ["あなた", "ユーザー", "user", "you", "you said", "あなたの発言"]
+    private static let assistantLabels = ["assistant", "ai", "アシスタント", "chatgpt", "chatgpt said",
+                                          "claude", "gemini", "model", "モデル", "google ai studio", "google ai モード"]
+
+    static func role(for label: String, defaultAssistant: String) -> String? {
+        let name = trim(label).lowercased()
+        if userLabels.contains(name) { return "user" }
+        guard assistantLabels.contains(name) else { return nil }
+        switch name {
+        case "chatgpt", "chatgpt said": return "assistant"
+        case "google ai studio": return "model"
+        case "claude", "gemini": return name
+        default: return defaultAssistant
+        }
+    }
+
     private static func labeledTurns(_ lines: [String], prose: [Bool], assistantRole: String) -> [Transcript.Turn]? {
-        let userLabels = ["あなた", "ユーザー", "user", "you", "you said", "あなたの発言", "質問"]
-        let aiLabels = ["assistant", "ai", "アシスタント", "回答", "chatgpt", "chatgpt said", "claude", "gemini", "model", "モデル", "google ai studio", "google ai モード"]
         var headings: [(index: Int, speaker: String, body: String)] = []
         for index in lines.indices where prose[index] {
             var label = trim(lines[index])
@@ -182,14 +196,12 @@ enum FullTextImport {
                 label = String(label.dropFirst(2)[..<end.lowerBound]) + String(label[end.upperBound...])
             }
             let boundary = label.firstIndex { $0 == ":" || $0 == "：" } ?? label.endIndex
-            let name = trim(String(label[..<boundary])).lowercased()
-            guard userLabels.contains(name) || aiLabels.contains(name) else { continue }
-            let speaker = userLabels.contains(name) ? "user" : assistantRole
+            guard let speaker = role(for: String(label[..<boundary]), defaultAssistant: assistantRole) else { continue }
             let body = boundary == label.endIndex ? "" : trim(String(label[label.index(after: boundary)...]))
             headings.append((index, speaker, body))
         }
         guard let first = headings.first, first.speaker == "user",
-              headings.contains(where: { $0.speaker == assistantRole }) else { return nil }
+              headings.contains(where: { $0.speaker != "user" }) else { return nil }
         let preamble = lines[..<first.index].joined(separator: "\n").trimmingCharacters(in: .newlines)
         var turns: [Transcript.Turn] = preamble.isEmpty ? [] : [.init(speaker: "text", markdown: preamble)]
         for (offset, heading) in headings.enumerated() {
