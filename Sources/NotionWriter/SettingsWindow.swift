@@ -21,7 +21,8 @@ import NotionWriterCore
     let overallSize = NSSlider(value: 100, minValue: 75, maxValue: 150, target: nil, action: nil)
     let overallSizeValue = label("100％")
     let fontButton = NSButton()
-    let preview = label("思いついたことを、すぐに書く。")
+    let preview = label("")
+    private let previewTitle = "一日のメモ\n明日やること"
     var sizeSliders: [String: NSSlider] = [:]
     var sizeLabels: [String: NSTextField] = [:]
     var shortcutChanged: ((Shortcut) -> String?)?
@@ -59,7 +60,7 @@ import NotionWriterCore
         ])
         buildConnectionTab(addTab("Notionへの接続", to: tabs, scrollable: true))
         buildImportTab(addTab("取り込み全般", to: tabs, scrollable: true))
-        buildDisplayTab(addTab("表示", to: tabs))
+        buildDisplayTab(addTab("表示", to: tabs, scrollable: true))
         buildGeneralTab(addTab("一般", to: tabs))
         buildHistoryTab(addTab("履歴", to: tabs, scrollable: true))
         tabs.delegate = self
@@ -378,6 +379,8 @@ import NotionWriterCore
         fontButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         fontRow.addArrangedSubview(fontButton); root.addArrangedSubview(fontRow)
         addSize("タイトル", id: "title", maximum: 36, root: root)
+        addSize("タイトルの行間", id: "titleLineSpacing", minimum: 0,
+                maximum: DisplayPreferences.maximumTitleLineSpacing, root: root)
         addSize("本文", id: "body", maximum: 30, root: root)
         addSize("プロパティ・タグ", id: "property", maximum: 24, root: root)
         let separator = NSBox(); separator.boxType = .separator; root.addArrangedSubview(separator)
@@ -387,13 +390,14 @@ import NotionWriterCore
         root.addArrangedSubview(preview); preview.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         let reset = NSButton(title: "表示を標準に戻す", target: self, action: #selector(resetDisplay)); reset.bezelStyle = .rounded; root.addArrangedSubview(reset)
     }
-    private func addSize(_ title: String, id: String, maximum: Double, root: NSStackView) {
+    private func addSize(_ title: String, id: String, minimum: Double = 10, maximum: Double, root: NSStackView) {
         let row = stack(.horizontal, spacing: 10)
         let name = label(title); name.widthAnchor.constraint(equalToConstant: 120).isActive = true; row.addArrangedSubview(name)
-        let slider = NSSlider(value: 18, minValue: 10, maxValue: maximum, target: self, action: #selector(sizeChanged(_:)))
+        let slider = NSSlider(value: minimum, minValue: minimum, maxValue: maximum, target: self, action: #selector(sizeChanged(_:)))
         slider.identifier = .init(id); slider.isContinuous = true
-        slider.numberOfTickMarks = Int(maximum - 10 + 1); slider.allowsTickMarkValuesOnly = true
-        slider.setAccessibilityLabel(title + "の文字サイズ"); row.addArrangedSubview(slider)
+        slider.numberOfTickMarks = Int(maximum - minimum + 1); slider.allowsTickMarkValuesOnly = true
+        slider.setAccessibilityLabel(id == "titleLineSpacing" ? title : title + "の文字サイズ")
+        row.addArrangedSubview(slider)
         let value = label(""); value.widthAnchor.constraint(equalToConstant: 46).isActive = true; value.alignment = .right; row.addArrangedSubview(value)
         root.addArrangedSubview(row); row.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         sizeSliders[id] = slider; sizeLabels[id] = value
@@ -478,13 +482,20 @@ import NotionWriterCore
         message.stringValue = connecting ? "Notionへの接続を確認しています…" : (state.syncing ? "プロパティとタグを取得しています…" : connectionFeedback ?? "")
         message.isHidden = message.stringValue.isEmpty
         fontButton.title = state.display.fontLabel + "…"
-        for (id, value) in [("title", state.display.titleSize), ("body", state.display.bodySize), ("property", state.display.propertySize)] {
+        for (id, value) in [("title", state.display.titleSize), ("titleLineSpacing", state.display.titleLineSpacing),
+                            ("body", state.display.bodySize), ("property", state.display.propertySize)] {
             sizeSliders[id]?.doubleValue = value; sizeLabels[id]?.stringValue = String(format: "%.0f pt", value)
         }
         overallSize.doubleValue = state.display.overallPercent
         overallSizeValue.stringValue = String(format: "%.0f％", state.display.overallPercent)
         fixedPosition.state = state.display.fixedPosition ? .on : .off
-        preview.font = state.display.scaledFont(size: state.display.titleSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = state.display.scaledTitleLineSpacing
+        paragraph.lineBreakMode = .byWordWrapping
+        preview.attributedStringValue = NSAttributedString(string: previewTitle, attributes: [
+            .font: state.display.scaledFont(size: state.display.titleSize),
+            .paragraphStyle: paragraph
+        ])
     }
     @objc func overallSizeChanged() {
         var value = state.display; value.overallPercent = overallSize.doubleValue.rounded()
@@ -509,7 +520,13 @@ import NotionWriterCore
     }
     @objc func sizeChanged(_ sender: NSSlider) {
         var value = state.display; let size = sender.doubleValue.rounded()
-        switch sender.identifier?.rawValue { case "title": value.titleSize = size; case "body": value.bodySize = size; default: value.propertySize = size }
+        switch sender.identifier?.rawValue {
+        case "title": value.titleSize = size
+        case "titleLineSpacing": value.titleLineSpacing = size
+        case "body": value.bodySize = size
+        case "property": value.propertySize = size
+        default: return
+        }
         state.setDisplay(value)
     }
     @objc func resetDisplay() { state.setDisplay(DisplayPreferences()) }

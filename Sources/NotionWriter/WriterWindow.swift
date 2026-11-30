@@ -62,6 +62,21 @@ class WriterTextView: NSTextView {
         super.keyDown(with: event)
     }
 }
+final class TitleEditor: WriterTextView, NSLayoutManagerDelegate {
+    var lineSpacing: CGFloat = 0 {
+        didSet {
+            guard lineSpacing != oldValue, let layoutManager, let textStorage else { return }
+            layoutManager.invalidateLayout(forCharacterRange: NSRange(location: 0, length: textStorage.length),
+                                           actualCharacterRange: nil)
+        }
+    }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, lineSpacingAfterGlyphAt glyphIndex: Int,
+                       withProposedLineFragmentRect rect: NSRect) -> CGFloat {
+        lineSpacing
+    }
+}
+
 final class WriterPanel: NSPanel {
     var save: (() -> Void)?
     var clearShortcut: (() -> Shortcut)?
@@ -100,7 +115,7 @@ final class WriterPanel: NSPanel {
 }
 @MainActor final class WriterWindow: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NSTextFieldDelegate {
     let state: AppState
-    let titleEditor = WriterTextView()
+    let titleEditor = TitleEditor()
     let bodyEditor = BodyEditor()
     let properties = stack(.vertical, spacing: 0)
     let status = label("", size: 11, color: .secondaryLabelColor)
@@ -181,6 +196,7 @@ final class WriterPanel: NSPanel {
         minimumWidth = content.widthAnchor.constraint(greaterThanOrEqualToConstant: preferredWidth); minimumWidth.isActive = true
         NSLayoutConstraint.activate([scaledConstraint(root.topAnchor.constraint(equalTo: content.topAnchor, constant: 20)),scaledConstraint(root.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -16)),scaledConstraint(root.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24)),scaledConstraint(root.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24))])
         let titleScroll = editorScroll(titleEditor); titleHeight = titleScroll.heightAnchor.constraint(equalToConstant: 80); titleHeight.isActive = true
+        titleEditor.layoutManager?.delegate = titleEditor
         titleEditor.setAccessibilityLabel("文章（Notionのタイトル）"); titleEditor.string = state.draft.title
         titleEditor.tab = { [weak self] back in
             guard let self else { return }
@@ -489,6 +505,7 @@ final class WriterPanel: NSPanel {
             let needsPosition = renderedDisplay?.fixedPosition != state.display.fixedPosition || renderedDisplay?.overallPercent != state.display.overallPercent
             applyDisplayLayout()
             titleEditor.font = state.display.scaledFont(size: state.display.titleSize)
+            titleEditor.lineSpacing = state.display.scaledTitleLineSpacing
             titleEditor.needsDisplay = true
             propertyPickers.forEach { $0.applyDisplay(state.display) }
             urlFields.forEach { $0.font = state.display.scaledFont(size: state.display.propertySize) }
