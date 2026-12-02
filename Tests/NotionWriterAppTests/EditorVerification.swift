@@ -74,4 +74,81 @@ extension AppVerification {
                     "Clearing the draft left an editor's undo or redo history")
         print("PASS: title and body shortcuts, separate history, formatting, IME protection and draft persistence")
     }
+
+    @MainActor static func verifyTitleLineSpacing(root: URL) throws {
+        let domain = "NotionWriterLineSpacing." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(Data(#"{"titleSize":22,"sizeBaselineVersion":2}"#.utf8), forKey: "displayPreferences")
+        let location = root.appendingPathComponent("title-line-spacing")
+        let state = try Self.state(root: location, preferences: defaults)
+        try require(state.display.titleLineSpacing == 4 && state.display.titleSize == 22,
+                    "An older preference lacked the new default or lost its title font size")
+        state.draft.title = "一行目\n二行目"
+        let writer = WriterWindow(state: state)
+        let settings = SettingsWindow(state: state)
+        state.updated = { [weak writer, weak settings] in
+            writer?.update()
+            settings?.update()
+        }
+        guard let slider = settings.sizeSliders["titleLineSpacing"], let layout = writer.titleEditor.layoutManager,
+              let container = writer.titleEditor.textContainer else {
+            throw CheckFailure.failed("Missing title line spacing slider or editor layout")
+        }
+
+        func linePositions() -> [CGFloat] {
+            layout.ensureLayout(for: container)
+            var positions: [CGFloat] = []
+            layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { rect, _, _, _, _ in
+                positions.append(rect.minY)
+            }
+            return positions
+        }
+        func changeSpacing(_ spacing: Double) {
+            slider.doubleValue = spacing
+            if let action = slider.action { NSApp.sendAction(action, to: slider.target, from: slider) }
+        }
+
+        changeSpacing(0)
+        let compactLines = linePositions()
+        let compactHeight = writer.titleHeight.constant
+        let caret = NSRange(location: 2, length: 0)
+        writer.titleEditor.setSelectedRange(caret)
+        changeSpacing(12)
+        let looseLines = linePositions()
+        let preview = settings.preview.attributedStringValue
+        let style = preview.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        try require(compactLines.count == 2 && looseLines.count == 2 && looseLines[1] > compactLines[1] + 10 &&
+                    writer.titleHeight.constant > compactHeight + 10 && writer.titleEditor.selectedRange() == caret &&
+                    writer.titleEditor.string == state.draft.title && preview.string.contains("\n") &&
+                    style?.lineSpacing == state.display.scaledTitleLineSpacing,
+                    "Manual line breaks, editor height, selection or preview did not follow spacing")
+
+        state.draft.title = String(repeating: "日本語のタイトルを折り返して表示", count: 5)
+        writer.update()
+        changeSpacing(0)
+        let compactWrap = linePositions()
+        changeSpacing(12)
+        let looseWrap = linePositions()
+        try require(compactWrap.count > 1 && looseWrap.count == compactWrap.count &&
+                    looseWrap[1] > compactWrap[1] + 10,
+                    "Wrapped title lines did not follow spacing")
+        try require(try Self.state(root: location, preferences: defaults).display.titleLineSpacing == 12,
+                    "Line spacing did not survive reloading settings")
+        let title = writer.titleEditor
+        writer.window?.makeFirstResponder(title)
+        title.setMarkedText("にほんご", selectedRange: NSRange(location: 5, length: 0),
+                            replacementRange: NSRange(location: NSNotFound, length: 0))
+        let composing = title.string
+        changeSpacing(8)
+        try require(title.hasMarkedText() && title.string == composing,
+                    "Changing title spacing interrupted Japanese input composition")
+        title.unmarkText()
+        settings.resetDisplay()
+        try require(state.display.titleLineSpacing == DisplayPreferences.defaultTitleLineSpacing &&
+                    slider.doubleValue == DisplayPreferences.defaultTitleLineSpacing,
+                    "Reset did not restore standard title spacing")
+        print("PASS: title line spacing slider, manual and wrapped lines, preview, saved settings and reset")
+    }
+
 }

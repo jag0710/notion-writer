@@ -39,7 +39,7 @@ import NotionWriterCore
     private var generation = 0
     private let clientOverride: (() throws -> NotionClient)?
     private var retryNotBefore = Date.distantPast
-    var display = DisplayPreferences.load()
+    var display: DisplayPreferences
     private(set) var clearShortcut = Shortcut.loadClear()
     var canClearDraft: Bool {
         !busy && !importingImages && !changingDestination && !draft.submissionPending && !draft.isEmpty
@@ -56,6 +56,7 @@ import NotionWriterCore
         self.clientOverride = clientOverride
         self.qa = qa
         self.preferences = preferences
+        display = DisplayPreferences.load(from: preferences)
         let savedLimit = preferences.integer(forKey: Self.historyLimitKey)
         historyLimit = SendRecord.limits.contains(savedLimit) ? savedLimit : SendRecord.defaultLimit
         let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Notion Writer"
@@ -94,7 +95,7 @@ import NotionWriterCore
     }
 
     func setDisplay(_ value: DisplayPreferences) {
-        display = value.normalized(); display.save(); updated?()
+        display = value.normalized(); display.save(to: preferences); updated?()
     }
     func edited() {
         if !draft.submissionPending { draft.submissionID = nil }
