@@ -384,6 +384,38 @@ final class OfflineProtocol: URLProtocol {
             try require(displayFrame.insetBy(dx: 20, dy: 20).contains(wideMenu), "Property picker exceeded the visible screen")
 
             let property = WriterProperty(id: "tags", name: "確認", type: "multi_select", options: (0..<24).map { TagOption(id: "t\($0)", name: "候補 \($0)") })
+            let menu = TagRow(property: property, selection: ["t12"], display: DisplayPreferences())
+            let tallScreen = NSRect(x: 0, y: 0, width: 1440, height: 1024)
+            menu.filter()
+            menu.layoutOptionsPanel(in: tallScreen)
+            let fullHeight = menu.scroll.contentView.bounds.height
+            try require(menu.table.numberOfRows == 24 &&
+                        abs(fullHeight - menu.table.rect(ofRow: 19).maxY) < 1.1,
+                        "Twenty candidate rows did not fit in the picker on a tall display")
+            menu.layoutOptionsPanel(in: displayFrame)
+            let shortHeight = menu.scroll.contentView.bounds.height
+            let rowsOnShortScreen = (0..<20).filter { menu.table.rect(ofRow: $0).maxY <= shortHeight + 1 }.count
+            try require(rowsOnShortScreen > 0 && rowsOnShortScreen < 20 &&
+                        abs(shortHeight - menu.table.rect(ofRow: rowsOnShortScreen - 1).maxY) < 1.1 &&
+                        displayFrame.insetBy(dx: 20, dy: 20).contains(menu.optionsPanel.frame),
+                        "Picker cut through a row or extended beyond a shorter display")
+            menu.search.stringValue = "12"
+            menu.filter()
+            menu.layoutOptionsPanel(in: tallScreen)
+            try require(menu.table.numberOfRows == 1 &&
+                        abs(menu.scroll.contentView.bounds.height - menu.table.rect(ofRow: 0).maxY) < 1.1,
+                        "A single filtered candidate left extra rows of whitespace")
+            guard let titleScroll = writer.titleEditor.enclosingScrollView,
+                  let recentSection = writer.rootStack.arrangedSubviews.dropFirst().first else {
+                throw CheckFailure.failed("Missing title or recent properties section")
+            }
+            writer.fitContent()
+            let gap = max(titleScroll.frame.minY - recentSection.frame.maxY,
+                          recentSection.frame.minY - titleScroll.frame.maxY)
+            try require(abs(gap - 3 * state.display.scale) < 1.1 && gap < writer.rootStack.spacing,
+                        "Title to recent properties gap was not reduced")
+            print("PASS: picker shows up to 20 full candidate rows and title-to-properties gap is reduced")
+
             let row = TagRow(property: property, selection: ["t12"], display: DisplayPreferences())
             var opened = 0; row.activated = { opened += 1 }
             (row.chips.arrangedSubviews[0] as! NSButton).performClick(nil)

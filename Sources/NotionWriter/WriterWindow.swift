@@ -115,6 +115,7 @@ final class WriterPanel: NSPanel {
 }
 @MainActor final class WriterWindow: NSWindowController, NSWindowDelegate, NSTextViewDelegate, NSTextFieldDelegate {
     let state: AppState
+    private var titleToPropertiesSpacing: CGFloat { 3 * state.display.scale }
     let titleEditor = TitleEditor()
     let bodyEditor = BodyEditor()
     let properties = stack(.vertical, spacing: 0)
@@ -314,6 +315,9 @@ final class WriterPanel: NSPanel {
         let scale = state.display.scale
         for (constraint, base) in scaledConstraints { constraint.constant = base * scale }
         for (view, base) in scaledStacks { view.spacing = base * scale }
+        if let titleScroll = titleEditor.enclosingScrollView {
+            rootStack.setCustomSpacing(titleToPropertiesSpacing, after: titleScroll)
+        }
         content.layer?.cornerRadius = 14 * scale
         preferredWidth = min(980 * scale, ((window.screen ?? NSScreen.main)?.visibleFrame.width ?? 1200) - 48)
         minimumWidth.constant = preferredWidth
@@ -556,7 +560,8 @@ final class WriterPanel: NSPanel {
         let maximumHeight = visible.height - 40
         let sections = rootStack.arrangedSubviews.filter { !$0.isHidden }
         let otherSections = sections.filter { $0 !== propertyScroll && $0 !== rootStack.arrangedSubviews.first && $0 !== bodyScroll }
-        let fixedHeight = 36 * state.display.scale + CGFloat(max(0, sections.count - 1)) * rootStack.spacing + otherSections.reduce(CGFloat(0)) { $0 + $1.fittingSize.height }
+        let sectionSpacing = titleToPropertiesSpacing + CGFloat(max(0, sections.count - 2)) * rootStack.spacing
+        let fixedHeight = 36 * state.display.scale + sectionSpacing + otherSections.reduce(CGFloat(0)) { $0 + $1.fittingSize.height }
         let naturalProperties = max(26 * state.display.scale, properties.fittingSize.height + 2 * state.display.scale)
         // Keep the properties usable while giving long notes most of the available height.
         let reservedProperties = min(naturalProperties, max(86 * state.display.scale, maximumHeight * 0.30))
