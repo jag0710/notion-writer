@@ -93,9 +93,14 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
     let optionsPanel = TagOptionsPanel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
     private var outsideClickMonitor: Any?
     private var deactivateObserver: NSObjectProtocol?
+    private static let maximumVisibleRows = 20
+    private static let dividerHeight: CGFloat = 5
+    private let optionsStack = stack(.vertical)
     private let panelHeading = label("")
+    private var optionsInsets: [NSLayoutConstraint] = []
     private let selectedScroll = NSScrollView()
     private let selectedDocument = FlippedDocumentView()
+    private lazy var searchHeight = search.heightAnchor.constraint(equalToConstant: 0)
     private var selectedHeight: NSLayoutConstraint!
     var chipsHeight: NSLayoutConstraint!
     private enum Candidate: Equatable {
@@ -176,9 +181,10 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         table.delegate = self; table.dataSource = self; table.rowHeight = max(28, CGFloat(display.propertySize + 14)) * display.scale; table.target = self; table.action = #selector(clicked)
         table.style = .plain; table.intercellSpacing = .zero; table.backgroundColor = .white; table.focusRingType = .none; table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.borderType = .noBorder
+        scroll.autohidesScrollers = true
         let content = NSViewController(); content.view = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 320))
-        let root = stack(.vertical, spacing: 10 * display.scale); root.translatesAutoresizingMaskIntoConstraints = false
-        let inset = 16 * display.scale
+        let root = optionsStack
+        root.translatesAutoresizingMaskIntoConstraints = false
         panelHeading.stringValue = name
         panelHeading.font = .systemFont(ofSize: CGFloat(display.propertySize + 2) * display.scale, weight: .semibold)
         panelHeading.lineBreakMode = .byTruncatingTail
@@ -193,18 +199,24 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         selectedScroll.isHidden = true
         root.addArrangedSubview(selectedScroll)
         root.addArrangedSubview(search)
-        let divider = NSBox(); divider.boxType = .separator; root.addArrangedSubview(divider); divider.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+        let divider = NSBox(); divider.boxType = .separator; root.addArrangedSubview(divider)
+        divider.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+        divider.heightAnchor.constraint(equalToConstant: Self.dividerHeight).isActive = true
         root.addArrangedSubview(scroll); content.view.addSubview(root)
+        optionsInsets = [
+            root.leadingAnchor.constraint(equalTo: content.view.leadingAnchor),
+            content.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            root.topAnchor.constraint(equalTo: content.view.topAnchor),
+            content.view.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ]
+        NSLayoutConstraint.activate(optionsInsets)
         NSLayoutConstraint.activate([
-            root.leadingAnchor.constraint(equalTo: content.view.leadingAnchor, constant: inset),
-            root.trailingAnchor.constraint(equalTo: content.view.trailingAnchor, constant: -inset),
-            root.topAnchor.constraint(equalTo: content.view.topAnchor, constant: inset),
-            root.bottomAnchor.constraint(equalTo: content.view.bottomAnchor, constant: -inset),
             panelHeading.widthAnchor.constraint(equalTo: root.widthAnchor),
             selectedScroll.widthAnchor.constraint(equalTo: root.widthAnchor),
             search.widthAnchor.constraint(equalTo: root.widthAnchor), scroll.widthAnchor.constraint(equalTo: root.widthAnchor),
-            search.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(display.propertySize + 12) * display.scale)
+            searchHeight
         ])
+        updateOptionsMetrics()
         content.view.wantsLayer = true; content.view.layer?.backgroundColor = NSColor.white.cgColor; content.view.layer?.cornerRadius = 8; content.view.layer?.borderWidth = 1; content.view.layer?.borderColor = NSColor(white: 0.89, alpha: 1).cgColor; content.view.layer?.masksToBounds = true
         optionsPanel.contentViewController = content
         optionsPanel.title = name + "の選択"
@@ -255,7 +267,10 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         minimumHeight.constant = max(26, CGFloat(value.propertySize + 10)) * value.scale
         display = value; propertyButton.font = value.scaledFont(size: value.propertySize); search.font = value.scaledFont(size: value.propertySize)
         panelHeading.font = .systemFont(ofSize: CGFloat(value.propertySize + 2) * value.scale, weight: .semibold)
-        chipsHeight.constant = CGFloat(value.propertySize + 8) * value.scale; table.rowHeight = max(28, CGFloat(value.propertySize + 14)) * value.scale; refresh()
+        chipsHeight.constant = CGFloat(value.propertySize + 8) * value.scale
+        table.rowHeight = max(28, CGFloat(value.propertySize + 14)) * value.scale
+        updateOptionsMetrics()
+        refresh()
     }
     func focus() {
         guard let parent = window else { return }
@@ -271,21 +286,42 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         removeDismissalHandlers(); propertyButton.contentTintColor = WriterStyle.muted
         if restoreFocus && wasKey { window?.makeKeyAndOrderFront(nil) }
     }
+    private var optionsInset: CGFloat { 16 * display.scale }
+
+    private func updateOptionsMetrics() {
+        for constraint in optionsInsets { constraint.constant = optionsInset }
+        optionsStack.spacing = 10 * display.scale
+        searchHeight.constant = max(search.intrinsicContentSize.height, CGFloat(display.propertySize + 12) * display.scale)
+    }
+
     private func layoutOptionsPanel() {
         guard let parent = window else { return }
-        let screen = parent.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? parent.frame
+        layoutOptionsPanel(in: parent.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? parent.frame)
+    }
+
+    func layoutOptionsPanel(in screen: NSRect) {
         let baseWidth = 560 * display.scale
         if measuredCandidateWidth == nil {
             let font = display.scaledFont(size: display.propertySize)
             let widest = tagOptions.map { ($0.name as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
             measuredCandidateWidth = max(baseWidth, ceil(widest + 76 * display.scale + 15))
         }
-        let visibleRows = min(14, max(7, candidates.count))
-        let preferredHeight = table.rowHeight * CGFloat(visibleRows) + 110 * display.scale
-        let geometry = TagMenuLayout(screen: screen, width: measuredCandidateWidth ?? baseWidth,
-                                     height: min(preferredHeight, screen.height * 0.72))
+        let width = measuredCandidateWidth ?? baseWidth
+        let maximum = TagMenuLayout(screen: screen, width: width, height: screen.height).frame
+        let rowLimit = min(Self.maximumVisibleRows, table.numberOfRows)
+        guard rowLimit > 0 else { return }
+
+        let spacing = optionsStack.spacing
+        let chrome = 2 * optionsInset + 3 * spacing + panelHeading.intrinsicContentSize.height +
+            searchHeight.constant + Self.dividerHeight
+        let preferredHeight = chrome + table.rect(ofRow: rowLimit - 1).maxY
+        layoutSelectedTags(width: maximum.width - 2 * optionsInset, panelHeight: min(preferredHeight, maximum.height))
+        let controls = chrome + (selectedScroll.isHidden ? 0 : selectedHeight.constant + spacing)
+        let available = maximum.height - controls
+        let lastRow = (0..<rowLimit).last { table.rect(ofRow: $0).maxY <= available } ?? 0
+        let height = controls + table.rect(ofRow: lastRow).maxY
+        let geometry = TagMenuLayout(screen: screen, width: width, height: height)
         optionsPanel.setFrame(geometry.frame, display: optionsPanel.isVisible)
-        layoutSelectedTags(width: geometry.frame.width - 32 * display.scale, panelHeight: geometry.frame.height)
         optionsPanel.contentView?.layoutSubtreeIfNeeded()
     }
 
@@ -392,7 +428,6 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         }
         chips.frame.size = chips.fittingSize
         if let parent = chips.superview?.superview as? NSScrollView { parent.isHidden = selection.isEmpty }
-        if optionsPanel.isVisible { layoutOptionsPanel() }
         filter(preserveNavigation: preserveNavigation); layoutChanged?()
     }
     func filter(preserveNavigation: Bool = false) {
@@ -411,6 +446,7 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         }
         if candidates.isEmpty { candidates = [.empty(emptyMessage)] }
         table.reloadData()
+        if optionsPanel.isVisible { layoutOptionsPanel() }
         let preserved = preserveNavigation ? selected.flatMap { candidates.firstIndex(of: $0) } : nil
         if let row = preserved ?? candidates.firstIndex(where: \.selectable) {
             table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)

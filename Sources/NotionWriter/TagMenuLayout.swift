@@ -1,9 +1,10 @@
 import AppKit
 
 struct TagMenuLayout {
+    static let screenMargin: CGFloat = 20
     let frame: NSRect
     init(screen: NSRect, width: CGFloat, height: CGFloat) {
-        let margin: CGFloat = 20
+        let margin = Self.screenMargin
         let actualWidth = min(width, screen.width - 2 * margin)
         let actualHeight = min(height, screen.height - 2 * margin)
         frame = NSRect(x: screen.midX - actualWidth / 2, y: screen.midY - actualHeight / 2,
