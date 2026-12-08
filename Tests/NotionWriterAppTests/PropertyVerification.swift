@@ -166,7 +166,7 @@ private func verifyCandidateHover(_ picker: TagRow) throws {
           let window = candidate.window else { throw CheckFailure.failed("Second candidate row missing") }
     candidate.updateTrackingAreas()
     guard let tracking = candidate.trackingAreas.first(where: { $0.owner === candidate }),
-          tracking.options.contains(.inVisibleRect) else {
+          tracking.options.contains([.inVisibleRect, .mouseMoved]), window.acceptsMouseMovedEvents else {
         throw CheckFailure.failed("Candidate did not track the visible row")
     }
     let point = candidate.convert(NSPoint(x: candidate.bounds.midX, y: candidate.bounds.midY), to: nil)
@@ -179,11 +179,17 @@ private func verifyCandidateHover(_ picker: TagRow) throws {
         return event
     }
 
+    try require(!candidate.isHovered, "Opening the picker highlighted an idle candidate")
+    candidate.mouseEntered(with: try pointerEvent(.mouseEntered))
+    try require(!candidate.isHovered, "A row appearing under a stationary pointer was highlighted")
+    guard let motion = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [],
+                                          timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                          eventNumber: 0, clickCount: 0, pressure: 0) else {
+        throw CheckFailure.failed("Could not construct candidate mouse movement")
+    }
+    candidate.mouseMoved(with: motion)
+    try require(candidate.isHovered && picker.table.selectedRow == selectedRow && picker.selection == chosenTags,
+                "Pointer movement did not highlight the candidate independently of keyboard focus and chosen tags")
     candidate.mouseExited(with: try pointerEvent(.mouseExited))
     try require(!candidate.isHovered, "Candidate stayed highlighted after the cursor left")
-    candidate.mouseEntered(with: try pointerEvent(.mouseEntered))
-    try require(candidate.isHovered && picker.table.selectedRow == selectedRow && picker.selection == chosenTags,
-                "Hover did not highlight the candidate independently of keyboard focus and chosen tags")
-    candidate.mouseExited(with: try pointerEvent(.mouseExited))
-    try require(!candidate.isHovered, "Candidate stayed highlighted after the cursor left again")
 }

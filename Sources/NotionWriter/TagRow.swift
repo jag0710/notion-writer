@@ -27,16 +27,22 @@ final class CandidateRow: NSTableRowView {
         super.updateTrackingAreas()
         guard selectable else { return }
         if let hoverTracking { removeTrackingArea(hoverTracking) }
-        let tracking = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+        let tracking = NSTrackingArea(rect: .zero,
+                                      options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
                                       owner: self)
         addTrackingArea(tracking)
         hoverTracking = tracking
-        isHovered = window.map {
-            $0.isKeyWindow && visibleRect.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil))
-        } ?? false
+        if isHovered {
+            isHovered = window.map {
+                $0.isKeyWindow && visibleRect.contains(convert($0.mouseLocationOutsideOfEventStream, from: nil))
+            } ?? false
+        }
     }
 
-    override func mouseEntered(with event: NSEvent) { if selectable { isHovered = true } }
+    // Opening or resizing the picker can put a row under a stationary pointer.
+    override func mouseMoved(with event: NSEvent) {
+        isHovered = selectable && visibleRect.contains(convert(event.locationInWindow, from: nil))
+    }
     override func mouseExited(with event: NSEvent) { isHovered = false }
 
     override func viewDidMoveToWindow() {
@@ -224,6 +230,7 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         optionsPanel.isReleasedWhenClosed = false; optionsPanel.isFloatingPanel = true; optionsPanel.level = .floating
         optionsPanel.appearance = NSAppearance(named: .aqua); optionsPanel.hidesOnDeactivate = true
         optionsPanel.animationBehavior = .none; optionsPanel.isMovable = false
+        optionsPanel.acceptsMouseMovedEvents = true
         optionsPanel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         optionsPanel.saveRequested = { [weak self] in self?.saveRequested?() }
         refresh()
