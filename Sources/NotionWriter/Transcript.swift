@@ -5,13 +5,11 @@ struct Transcript: Sendable {
     struct Turn: Sendable {
         let speaker: String
         let markdown: String
-        let sourceCards: [[String]]
         let citations: [String: String]
 
-        init(speaker: String, markdown: String, sourceCards: [[String]] = [], citations: [String: String] = [:]) {
+        init(speaker: String, markdown: String, citations: [String: String] = [:]) {
             self.speaker = speaker
             self.markdown = markdown
-            self.sourceCards = sourceCards
             self.citations = citations
         }
 
@@ -35,10 +33,12 @@ struct Transcript: Sendable {
 
     let turns: [Turn]
     let title: String?
+    let isGoogleSearch: Bool
 
-    init(turns: [Turn], title: String? = nil) {
+    init(turns: [Turn], title: String? = nil, isGoogleSearch: Bool = false) {
         self.turns = turns
         self.title = title
+        self.isGoogleSearch = isGoogleSearch
     }
 
     func suggestedTitle(from blocks: [[String: Any]]) -> String {
@@ -63,26 +63,9 @@ struct Transcript: Sendable {
         return prefix == text ? prefix : prefix + "…"
     }
 
-    private static func sourceBlock(_ card: [String]) -> [String: Any] {
-        let title = card.prefix(2).joined(separator: " — ")
-        var runs: [[String: Any]] = PagePayload.chunks(title).map {
-            ["type": "text", "text": ["content": $0], "annotations": ["bold": true]]
-        }
-        if card.count > 2 {
-            runs += PagePayload.chunks("\n" + card.dropFirst(2).joined(separator: "\n")).map {
-                ["type": "text", "text": ["content": $0]]
-            }
-        }
-        return ["object": "block", "type": "bulleted_list_item", "bulleted_list_item": ["rich_text": runs]]
-    }
-
     func blocks() throws -> [[String: Any]] {
         try turns.flatMap { turn in
-            var body = try MarkdownBody.blocks(turn.formattedMarkdown)
-            if !turn.sourceCards.isEmpty {
-                body += try MarkdownBody.blocks("### 出典")
-                body += turn.sourceCards.map(Self.sourceBlock)
-            }
+            let body = try MarkdownBody.blocks(turn.formattedMarkdown)
             guard let heading = turn.heading, !body.isEmpty else { return body }
             return try MarkdownBody.blocks("## " + heading) + body
         }

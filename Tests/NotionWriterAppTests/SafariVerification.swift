@@ -69,12 +69,25 @@ extension AppVerification {
         window.orderFrontRegardless()
         defer { window.orderOut(nil) }
         let prompt = FullTextPrompt()
-        prompt.readConversation = { _ in capture }
-        prompt.show(in: window, readSafari: true) { source in
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        clipboard.declareTypes([.string], owner: nil)
+        clipboard.setString("こちらを貼り付け", forType: .string)
+        var pastes = 0
+        prompt.clipboard = { pastes += 1; return clipboard }
+        var reads = 0
+        prompt.readConversation = { _ in reads += 1; return capture }
+        prompt.show(in: window) { source in
             await writer.importConversation(source) ? nil : state.status
         }
         guard let sheet = window.attachedSheet else { throw CheckFailure.failed("Missing Safari sheet") }
-        try require(state.draft.isEmpty, "Preview wrote to draft before confirmation")
+        func action(_ title: String, in view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.title == title { return button }
+            return view.subviews.compactMap { action(title, in: $0) }.first
+        }
+        try require(reads == 0 && pastes == 0 && sheet.frame.height < 250, "Opening the compact chooser read Safari")
+        action("Safariから取得", in: sheet.contentView!)?.performClick(nil)
+        try require(reads == 1 && state.draft.isEmpty, "Safari was not explicitly read once or wrote to the draft")
         func confirm(_ view: NSView) -> NSButton? {
             if let button = view as? NSButton, button.title == "本文に追加" { return button }
             return view.subviews.compactMap(confirm).first
@@ -84,6 +97,14 @@ extension AppVerification {
         for _ in 0..<200 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
         try require(state.draft.urls["url"] == gemini && state.draft.body.contains("Gemini") &&
                     state.draft.body.contains("最後の答え") && state.draft.title == "最初の質問", "Preview import")
+        let beforePaste = state.draft
+        prompt.show(in: window) { _ in "Unexpected commit" }
+        guard let chooser = window.attachedSheet else { throw CheckFailure.failed("Missing chooser") }
+        action("貼り付け", in: chooser.contentView!)?.performClick(nil)
+        for _ in 0..<200 where confirm(chooser.contentView!) == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try require(pastes == 1 && reads == 1 && confirm(chooser.contentView!) != nil &&
+                    state.draft == beforePaste, "Paste action did not preview independently of Safari")
+        window.endSheet(chooser, returnCode: .cancel)
         print("PASS: Safari script compilation, offline WebKit Gemini/AI Studio, origin checks, preview and insertion")
     }
 }

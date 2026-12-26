@@ -51,7 +51,7 @@ enum ConversationImport {
             }
             transcript = try FullTextImport.transcript(text, assistantRole: role)
             url = sourceURL
-            if let html { clipboardHTML = (html, base ?? sourceURL) }
+            if let html, !transcript.isGoogleSearch { clipboardHTML = (html, base ?? sourceURL) }
         case .aiStudio(let original, let file, let remember):
             if let original {
                 guard case .aiStudio(let id) = try ConversationLink(original) else {
@@ -65,7 +65,8 @@ enum ConversationImport {
             url = original
         }
         try Task.checkCancellation()
-        let plainBlocks = try transcript.blocks()
+        let body = try transcript.blocks()
+        let plainBlocks = transcript.isGoogleSearch ? body.map(GoogleAIMode.unlink) : body
         let blocks = clipboardHTML.map {
             FullTextFormatting.blocks(from: $0.0, base: $0.1, transcript: transcript, plain: plainBlocks)
         } ?? plainBlocks

@@ -171,9 +171,9 @@ extension AppVerification {
         let visible = conversationText(result.blocks)
         try require(result.title == "風のしくみ" && result.summary.contains("3往復") &&
                     containsInOrder(visible, ["あなた", "風のしくみ", "Google AI モード", "風について", "見出し",
-                                              "資料を読む", "出典", "参照先", "例を挙げて", "海風", "例を挙げて", "陸風"]) &&
-                    !["画像タイトル", "PRO", "+3", "抜粋", "パーソナライズ", "スキップ"].contains(where: visible.contains) &&
-                    conversationLinks(result.blocks) == ["https://example.org/read", "https://example.org/source"] &&
+                                              "資料を読む", "例を挙げて", "海風", "例を挙げて", "陸風"]) &&
+                    !["出典", "参照先", "画像タイトル", "PRO", "+3", "抜粋", "パーソナライズ", "スキップ"].contains(where: visible.contains) &&
+                    conversationLinks(result.blocks).isEmpty &&
                     result.blocks.contains { $0["type"] as? String == "numbered_list_item" },
                     "Search paste lost repeated questions, links or lists, or included browser chrome")
         let more = try await ConversationImport.prepare(.fullText(text + "\n末尾も大切", html: html))
@@ -181,9 +181,10 @@ extension AppVerification {
         let plain = header + "問い\n最初の答え\n\n\n\n+3\n\n出典A\n資料A\n概要...\n\n続きを教えて\n続きの答え\nパーソナライズなしで試す\n前のプロンプトにスキップする"
         let fallback = try await ConversationImport.prepare(.fullText(plain))
         try require(containsInOrder(conversationText(fallback.blocks), ["あなた", "問い", "AI", "最初の答え",
-                    "出典A", "資料A", "あなた", "続きを教えて", "AI", "続きの答え"]) &&
+                    "あなた", "続きを教えて", "AI", "続きの答え"]) &&
+                    !conversationText(fallback.blocks).contains("出典A") && !conversationText(fallback.blocks).contains("資料A") &&
                     !conversationText(fallback.blocks).contains("ショート動画"), "Search plain fallback lost text")
-        print("PASS: Google AI Mode whole-page paste, repeated turns, source deduplication and fallback")
+        print("PASS: Google AI Mode whole-page paste, repeated turns, source and link removal and fallback")
     }
 
     @MainActor static func verifyClipboardFormatting(root: URL) async throws {
@@ -255,16 +256,16 @@ extension AppVerification {
         """
         let googleHTML = "<p><a href='https://example.org/a'>資料名A</a></p><p><a href='https://example.org/b'>資料名B</a></p>"
         let google = try await ConversationImport.prepare(.fullText(googleCopy, html: googleHTML))
-        try require(containsInOrder(conversationText(google.blocks), ["あなた", "用語の意味は？", "AI", "出典", "資料名A",
-                                                                      "あなた", "次の例は？", "AI", "出典", "資料名B"]) &&
-                    conversationLinks(google.blocks) == ["https://example.org/a", "https://example.org/b"] &&
+        try require(containsInOrder(conversationText(google.blocks), ["あなた", "用語の意味は？", "AI", "最初の回答",
+                                                                      "あなた", "次の例は？", "AI", "具体的な事例"]) &&
+                    conversationLinks(google.blocks).isEmpty && !conversationText(google.blocks).contains("資料名") &&
                     !conversationText(google.blocks).contains("すべて表示"),
-                    "Google AI Mode lost the questions, grouped sources, or their clickable links")
+                    "Google AI Mode lost questions or kept references")
 
         let window = writer.window!
         window.orderFrontRegardless()
         writer.addConversation()
-        guard let sheet = window.attachedSheet, let view = sheet.contentView else {
+        guard let sheet = window.attachedSheet, let start = sheet.contentView else {
             throw CheckFailure.failed("Could not show full-text sheet")
         }
         func find<T: NSView>(_ type: T.Type, in view: NSView, where matches: (T) -> Bool) -> T? {
@@ -276,7 +277,16 @@ extension AppVerification {
             }
             return nil
         }
-        guard let field = find(NSTextView.self, in: view, where: { _ in true }),
+        func manualEntry(_ start: NSView) throws {
+            guard let other = find(NSPopUpButton.self, in: start, where: { _ in true }),
+                  other.itemTitles.contains("AI Studioファイル…"),
+                  let item = other.item(withTitle: "対話URL・テキストを入力…"), let action = item.action else {
+                throw CheckFailure.failed("Missing secondary actions")
+            }
+            NSApp.sendAction(action, to: item.target, from: item)
+        }
+        try manualEntry(start)
+        guard let view = sheet.contentView, let field = find(NSTextView.self, in: view, where: { _ in true }),
               let confirm = find(NSButton.self, in: view, where: { $0.title == "プレビュー" }) else {
             throw CheckFailure.failed("Could not find full-text controls")
         }
@@ -309,7 +319,9 @@ extension AppVerification {
                     conversationLinks(afterRetry).contains("https://example.org/retry"),
                     "A corrected rich paste did not preserve its link or close the sheet")
         writer.addConversation()
-        guard let reopened = window.attachedSheet, let content = reopened.contentView,
+        guard let reopened = window.attachedSheet else { throw CheckFailure.failed("Missing sheet") }
+        try manualEntry(reopened.contentView!)
+        guard let content = reopened.contentView,
               let urlInput = find(NSTextView.self, in: content, where: { $0.isEditable }) else {
             throw CheckFailure.failed("Cannot reopen import sheet")
         }
@@ -475,14 +487,11 @@ extension AppVerification {
         let sourceCards = searchBlocks.filter { $0["type"] as? String == "bulleted_list_item" && conversationText([$0]).contains(" — ") }
         let speakers = searchBlocks.filter { $0["type"] as? String == "heading_2" }.map { conversationText([$0]) }
             .filter { ["あなた", "AI"].contains($0) }
-        try require(speakers == ["あなた", "AI", "あなた", "AI"] && sourceCards.count == 6 &&
-                    searchText.components(separatedBy: "（出典").count - 1 == 13 &&
-                    preview.components(separatedBy: "（出典").count - 1 == 13 &&
-                    containsInOrder(preview, ["あなた", "AI", "あなた", "AI", "BBCニュース"]) &&
+        try require(speakers == ["あなた", "AI", "あなた", "AI"] && sourceCards.isEmpty &&
+                    !searchText.contains("（出典") && !preview.contains("（出典") &&
+                    containsInOrder(preview, ["あなた", "AI", "あなた", "AI"]) &&
                     !searchText.contains("メイン コンテンツにスキップ") && !searchText.contains("AI モードの回答が作成されました"),
-                    "Google Search copy lost turns, inline sources, source cards or removed the wrong lines")
-        try require(sourceCards.allSatisfy { block in conversationText([block]).contains("\n") },
-                    "A source card lost its excerpt or the excerpt was separated from its title")
+                    "Google Search copy lost turns or retained controls or source cards")
         if args.count == 6 {
             let approved = try String(contentsOfFile: args[5], encoding: .utf8)
             let prototypeText = conversationText(try MarkdownBody.blocks(approved))
@@ -490,7 +499,7 @@ extension AppVerification {
             try require(words(conversationText(Array(searchBlocks.dropFirst()))) == words(prototypeText),
                         "The full sample changed text or order compared with the approved prototype")
         }
-        print("PASS: full Google Search sample matches the prototype text; two exchanges, 13 inline citations and six grouped source cards")
+        print("PASS: full Google Search sample keeps two exchanges and omits citation cards")
     }
 
     private static func sharedConversationFixture() throws -> String {

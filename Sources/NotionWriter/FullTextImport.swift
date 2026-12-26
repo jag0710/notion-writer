@@ -59,7 +59,7 @@ enum FullTextImport {
                 if let sources = readSources(from: index + 1, in: lines, prose: prose, isFullPage: isFullPage) {
                     let body = formatAnswer(lines[start..<index], prose: prose, isFullPage: isFullPage,
                                             sourceNames: Set(sources.cards.map { $0[0] }))
-                    appendResponse(body, sourceCards: sources.cards, to: &turns)
+                    appendResponse(body, to: &turns)
                     index = sources.end
                     answerStart = nil
                     continue
@@ -76,16 +76,16 @@ enum FullTextImport {
             appendResponse(formatAnswer(lines[start...], prose: prose, isFullPage: isFullPage, sourceNames: []), to: &turns)
         }
         guard !turns.isEmpty else { throw WriterError.validation("取り込めるテキストが見つかりませんでした。") }
-        return Transcript(turns: turns)
+        return Transcript(turns: turns, isGoogleSearch: true)
     }
 
     private static func trim(_ source: String) -> String {
         source.trimmingCharacters(in: .whitespaces)
     }
 
-    private static func appendResponse(_ markdown: String, sourceCards: [[String]] = [], to turns: inout [Transcript.Turn]) {
-        if !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !sourceCards.isEmpty {
-            turns.append(.init(speaker: "ai", markdown: markdown, sourceCards: sourceCards))
+    private static func appendResponse(_ markdown: String, to turns: inout [Transcript.Turn]) {
+        if !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            turns.append(.init(speaker: "ai", markdown: markdown))
         }
     }
 
@@ -146,8 +146,6 @@ enum FullTextImport {
                let previous = output.lastIndex(where: { !trim($0).isEmpty }),
                trim(output[previous]).hasSuffix("。"),
                (sourceNames.contains(label) || count != nil) {
-                let suffix = count.map { " \($0)" } ?? ""
-                output[previous] = trim(output[previous]) + "（出典　\(label)\(suffix)）"
                 if count != nil { remaining.removeFirst() }
                 if output.last?.isEmpty == false { output.append("") }
                 continue

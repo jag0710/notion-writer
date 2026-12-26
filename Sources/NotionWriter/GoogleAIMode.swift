@@ -29,7 +29,6 @@ enum GoogleAIMode {
                   columns.count == 1, let column = columns.first as? XMLElement,
                   let match = remaining.range(of: compact(question)) else { return nil }
             remaining = remaining[match.upperBound...]
-            let sources = references(in: turn)
             sanitize(column)
             let answer = WebClip.parts(in: column, base: nil).compactMap { part -> [String: Any]? in
                 guard case .block(let block) = part, FullTextFormatting.text(in: block).webText != nil else { return nil }
@@ -45,13 +44,7 @@ enum GoogleAIMode {
             blocks += try MarkdownBody.blocks("## あなた")
             blocks.append(WebClip.block("paragraph", runs: WebClip.textRuns(question, link: nil)))
             blocks += try MarkdownBody.blocks("## Google AI モード")
-            blocks += answer
-            if !sources.isEmpty {
-                blocks += try MarkdownBody.blocks("### 出典")
-                for (label, link) in sources {
-                    blocks.append(WebClip.block("bulleted_list_item", runs: WebClip.textRuns(label, link: link)))
-                }
-            }
+            blocks += answer.map(unlink)
         }
         let displayed = questions.count <= 3 ? questions : [questions[0], "…", questions[questions.count - 1]]
         let summary = displayed.map { $0.count > 24 ? String($0.prefix(24)) + "…" : $0 }.joined(separator: "  /  ")
@@ -82,19 +75,19 @@ enum GoogleAIMode {
         }
     }
 
-    private static func references(in turn: XMLNode) -> [(String, URL)] {
-        let paths = [".//*[@data-container-id='main-col']//a[@aria-label and @href]",
-                     ".//*[@data-container-id='rhs-col']//a[@href]"]
-        var result: [(String, URL)] = []
-        var seen = Set<String>()
-        for path in paths {
-            for case let anchor as XMLElement in (try? turn.nodes(forXPath: path)) ?? [] {
-                guard let label = anchor.value("aria-label")?.webText ?? anchor.stringValue?.webText,
-                      let url = WebResource.url(anchor.value("href")),
-                      seen.insert(url.absoluteString).inserted else { continue }
-                result.append((label, url))
-            }
+    /// Keep the visible words, marks and block structure. Never restore
+    /// destinations from Google search cards or inline anchors.
+    static func unlink(_ block: [String: Any]) -> [String: Any] {
+        guard let kind = block["type"] as? String, var body = block[kind] as? [String: Any],
+              let runs = body["rich_text"] as? [[String: Any]] else { return block }
+        body["rich_text"] = runs.map { run in
+            guard var text = run["text"] as? [String: Any], text.removeValue(forKey: "link") != nil else { return run }
+            var result = run
+            result["text"] = text
+            return result
         }
+        var result = block
+        result[kind] = body
         return result
     }
 
@@ -108,17 +101,23 @@ enum GoogleAIMode {
               lines.contains("パーソナライズなしで試す") || lines.contains("前のプロンプトにスキップする"),
               !lines.contains(where: { $0.hasPrefix("~~~") || $0.hasPrefix("\u{60}\u{60}\u{60}") }) else { return nil }
         let content = lines.map { $0.trimmingCharacters(in: .whitespaces) }
+        var publishers = Set<String>()
+        for i in content.indices where i + 2 < content.count && i > 0 && content[i - 1].isEmpty {
+            if content[i + 2].hasSuffix("...") || content[i + 2].hasSuffix("…") {
+                publishers.insert(content[i])
+            }
+        }
         var index = menu + 1
         if content.indices.contains(index), ["PRO", "ULTRA"].contains(content[index]) { index += 1 }
         var turns: [Transcript.Turn] = []
         var question: String?
         var body: [String] = []
         var gap = 0
-        func finish(_ cards: [[String]] = []) {
+        func finish() {
             guard let prompt = question else { return }
             turns.append(.init(speaker: "user", markdown: prompt))
             if !body.isEmpty {
-                turns.append(.init(speaker: "ai", markdown: body.joined(separator: "\n"), sourceCards: cards))
+                turns.append(.init(speaker: "ai", markdown: body.joined(separator: "\n")))
             }
             question = nil
             body = []
@@ -135,12 +134,17 @@ enum GoogleAIMode {
             }
             if question == nil { question = line; continue }
             if line.range(of: #"^\+\d+$"#, options: .regularExpression) != nil, gap > 0, !body.isEmpty {
-                if gap >= 3, let group = sourceGroup(in: content, from: index) {
-                    finish(group.cards)
-                    index = group.end
+                if gap >= 3, let end = sourceGroupEnd(in: content, from: index) {
+                    finish()
+                    index = end
                 } else if gap >= 3 {
                     body.append(line)
                 }
+                continue
+            }
+            if gap >= 2, !body.isEmpty, line.count <= 45,
+               publishers.contains(line) || (index + 1 < content.count && content[index].isEmpty &&
+                    content[index + 1].range(of: #"^\+\d+$"#, options: .regularExpression) != nil) {
                 continue
             }
             if gap > 0, !body.isEmpty { body.append("") }
@@ -148,19 +152,19 @@ enum GoogleAIMode {
         }
         finish()
         guard turns.contains(where: { $0.speaker == "ai" }) else { return nil }
-        return Transcript(turns: turns)
+        return Transcript(turns: turns, isGoogleSearch: true)
     }
 
-    private static func sourceGroup(in lines: [String], from start: Int) -> (cards: [[String]], end: Int)? {
+    private static func sourceGroupEnd(in lines: [String], from start: Int) -> Int? {
         var index = start
-        var cards: [[String]] = []
+        var found = false
         while index < lines.count {
             while index < lines.count, lines[index].isEmpty { index += 1 }
             guard index + 2 < lines.count, lines[index].count <= 60, !lines[index + 1].isEmpty,
                   lines[index + 2].hasSuffix("...") || lines[index + 2].hasSuffix("…") else { break }
-            cards.append(Array(lines[index...index + 1]))
+            found = true
             index += 3
         }
-        return cards.isEmpty ? nil : (cards, index)
+        return found ? index : nil
     }
 }

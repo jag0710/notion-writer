@@ -24,10 +24,103 @@ import NotionWriterCore
     private var importing = false
     var readConversation: (URL?) throws -> SafariConversation = SafariConversation.capture
 
+    private let launcher = NSView()
+    private let editor = NSView()
+    private let primary = NSButton()
+    private let pasteButton = NSButton()
+    private let other = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let hint = NSTextField(wrappingLabelWithString: "")
+    private var atStart: Bool { panel.contentView === launcher }
+    var clipboard: () -> NSPasteboard = { .general }
+
+    private func buildLauncher() {
+        primary.title = "Safariから取得"
+        primary.target = self
+        primary.action = #selector(fetchSafari)
+        primary.bezelStyle = .rounded
+        primary.controlSize = .large
+        primary.font = .systemFont(ofSize: 16, weight: .semibold)
+        primary.image = NSImage(systemSymbolName: "safari", accessibilityDescription: nil)
+        primary.imagePosition = .imageLeading
+        primary.imageHugsTitle = true
+        primary.keyEquivalent = "\r"
+        primary.bezelColor = .controlAccentColor
+        hint.textColor = .secondaryLabelColor
+        hint.font = .systemFont(ofSize: 12)
+        hint.alignment = .center
+        hint.preferredMaxLayoutWidth = 354
+        pasteButton.title = "貼り付け"
+        pasteButton.bezelStyle = .rounded
+        pasteButton.target = self
+        pasteButton.action = #selector(pasteFromClipboard)
+        pasteButton.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)
+        pasteButton.imagePosition = .imageLeading
+        pasteButton.keyEquivalent = "v"
+        pasteButton.keyEquivalentModifierMask = [.command]
+        pasteButton.toolTip = "コピーした対話や共有URLを貼り付けます（⌘V）"
+        other.addItem(withTitle: "その他")
+        for (label, action) in [("対話URL・テキストを入力…", #selector(showInput)),
+                                ("AI Studioファイル…", #selector(chooseFile))] {
+            let item = NSMenuItem(title: label, action: action, keyEquivalent: "")
+            item.target = self
+            other.menu?.addItem(item)
+        }
+        let close = NSButton(title: "キャンセル", target: self, action: #selector(cancelImport))
+        close.keyEquivalent = "\u{1B}"
+        let row = NSStackView(views: [pasteButton, other, NSView(), close])
+        row.spacing = 8
+        let stack = NSStackView(views: [primary, hint, row])
+        stack.orientation = .vertical
+        stack.spacing = 9
+        stack.setCustomSpacing(18, after: hint)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        launcher.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: launcher.topAnchor, constant: 20),
+            stack.leadingAnchor.constraint(equalTo: launcher.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: launcher.trailingAnchor, constant: -20),
+            primary.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            hint.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+    }
+
+    private func showLauncher() {
+        prepared = nil
+        preview.string = ""
+        panel.initialFirstResponder = primary
+        panel.contentMinSize = .zero
+        panel.contentView = launcher
+        setBusy(false)
+        message("Gemini・Google AI Studio・ChatGPT の選択中のタブ")
+        panel.makeFirstResponder(primary)
+    }
+
+    private func expand() {
+        guard atStart else { return }
+        panel.contentView = editor
+        panel.setContentSize(NSSize(width: 610, height: 492))
+        panel.contentMinSize = NSSize(width: 510, height: 360)
+    }
+
+    @objc private func pasteFromClipboard() {
+        guard atStart, preparing == nil, !importing else { return }
+        let board = clipboard()
+        guard board.availableType(from: [.string]) != nil else {
+            message("コピーした文章がありません。本文をコピーしてから貼り付けてください。")
+            return
+        }
+        showInput()
+        input.selectAll(nil)
+        if !input.readSelection(from: board, type: .string) {
+            message("貼り付けられませんでした。もう一度コピーしてください。")
+        }
+    }
+
     override init() {
         super.init()
         panel.title = "対話を取り込む"
-        panel.contentMinSize = NSSize(width: 510, height: 360)
+        buildLauncher()
         panel.appearance = NSAppearance(named: .aqua)
         instruction.font = .systemFont(ofSize: 14, weight: .medium)
         feedback.textColor = .secondaryLabelColor
@@ -88,7 +181,7 @@ import NotionWriterCore
         stack.alignment = .leading
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        guard let view = panel.contentView else { return }
+        let view = editor
         view.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 18),
@@ -101,15 +194,14 @@ import NotionWriterCore
             scroll.widthAnchor.constraint(equalTo: stack.widthAnchor),
             scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 140)
         ])
-        panel.initialFirstResponder = input
     }
 
-    func show(in window: NSWindow, savedFile: ((String) -> URL?)? = nil, readSafari: Bool = false,
+    func show(in window: NSWindow, savedFile: ((String) -> URL?)? = nil,
               onImport: @escaping (ConversationImport.Source) async -> String?) {
         self.savedFile = savedFile
         self.onImport = onImport
         resetField()
-        showInput()
+        showLauncher()
         window.beginSheet(panel) { [weak self] _ in
             guard let self else { return }
             self.preparing?.cancel()
@@ -121,8 +213,6 @@ import NotionWriterCore
             self.savedFile = nil
             self.onImport = nil
         }
-        panel.makeFirstResponder(input)
-        if readSafari { fetchSafari() }
     }
 
     private func resetField() {
@@ -138,14 +228,14 @@ import NotionWriterCore
         return url
     }
 
-    private func showInput() {
+    @objc private func showInput() {
+        expand()
         prepared = nil
         preview.string = ""
         scroll.documentView = input
-        sourceActions.isHidden = false
         browserButton.isHidden = browserURL == nil
-        back.isHidden = browserURL == nil
-        back.title = "URLに戻る"
+        back.isHidden = false
+        back.title = browserURL == nil ? "戻る" : "URLに戻る"
         instruction.stringValue = browserURL == nil ? "対話の全文や共有URLを貼り付け　⌘V" : "この対話をSafariで開くか、コピーした本文を貼り付けてください"
         setBusy(false)
         updateInput()
@@ -160,7 +250,8 @@ import NotionWriterCore
         let link = (browserURL ?? typedURL).flatMap { try? ConversationLink($0) }
         let studio: Bool
         if case .aiStudio = link { studio = true } else { studio = false }
-        fileButton.isHidden = link != nil && !studio
+        sourceActions.isHidden = link == nil
+        fileButton.isHidden = !studio
         let available = input.string.isEmpty || typedURL != nil
         safariButton.isEnabled = available
         fileButton.isEnabled = available
@@ -183,6 +274,14 @@ import NotionWriterCore
     }
 
     private func message(_ text: String) {
+        if atStart {
+            hint.stringValue = text
+            let size = NSSize(width: 400, height: 126 + ceil(hint.intrinsicContentSize.height))
+            panel.contentMinSize = .zero
+            panel.setContentSize(size)
+            panel.contentMinSize = size
+            return
+        }
         feedback.stringValue = text
         feedback.isHidden = text.isEmpty
     }
@@ -206,6 +305,7 @@ import NotionWriterCore
                 let result = try await ConversationImport.prepare(source)
                 guard let self, !Task.isCancelled, panel.sheetParent != nil else { return }
                 preparing = nil
+                expand()
                 prepared = result
                 preview.textStorage?.setAttributedString(MarkdownPreview.render(result.blocks, font: .systemFont(ofSize: 14), transcript: true))
                 scroll.documentView = preview
@@ -222,7 +322,7 @@ import NotionWriterCore
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 preparing = nil
-                showInput()
+                if atStart { setBusy(false) } else { showInput() }
                 if let url = typedURL { bindURL(url) }
                 message(error.localizedDescription)
             }
@@ -265,7 +365,9 @@ import NotionWriterCore
     }
 
     @objc private func goBack() {
-        if prepared != nil {
+        if browserURL == nil && input.string.isEmpty {
+            showLauncher()
+        } else if prepared != nil {
             showInput()
         } else if let url = browserURL, input.string.isEmpty {
             browserURL = nil
@@ -308,6 +410,7 @@ import NotionWriterCore
     }
 
     private func setBusy(_ value: Bool) {
+        [primary, pasteButton, other].forEach { $0.isEnabled = !value }
         input.isEditable = !value
         confirm.isEnabled = !value
         cancel.isEnabled = !importing
