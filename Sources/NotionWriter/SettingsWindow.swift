@@ -25,6 +25,7 @@ import NotionWriterCore
     private let previewTitle = "一日のメモ\n明日やること"
     var sizeSliders: [String: NSSlider] = [:]
     var sizeLabels: [String: NSTextField] = [:]
+    var restoredDraft: (() -> Void)?
     var shortcutChanged: ((Shortcut) -> String?)?
     private let tabs = NSTabView()
     private let historyLimitButton = NSPopUpButton()
@@ -103,7 +104,8 @@ import NotionWriterCore
     }
     private func buildImportTab(_ root: NSStackView) {
         root.addArrangedSubview(label("対話取り込み", size: 16))
-        explain("対話URLから取得できないときは、ブラウザで内容をコピーして取り込めます。", in: root)
+        explain("SafariでGemini・Google AI Studio・ChatGPTの対話を開き、「Safariから取得」を押します。読み込まれた発言を確認してから本文に追加できます。", in: root)
+        explain(SafariConversation.permissions, in: root)
         root.addArrangedSubview(aiStudioDetail)
         disconnectAIStudioButton.target = self
         disconnectAIStudioButton.action = #selector(disconnectAIStudio)
@@ -177,14 +179,14 @@ import NotionWriterCore
             historyButtons = []
             for record in records {
                 let row = stack(.vertical, spacing: 5)
-                let heading = record.draft.title.split(whereSeparator: \.isNewline).first
-                let title = label(heading.map(String.init) ?? record.draft.title, size: 13)
+                let heading = (record.draft.title.isEmpty ? record.draft.body : record.draft.title).split(whereSeparator: \.isNewline).first
+                let title = label(heading.map { String($0.prefix(120)) } ?? "無題", size: 13)
                 title.maximumNumberOfLines = 1
                 title.lineBreakMode = .byTruncatingTail
                 title.toolTip = String(record.draft.title.prefix(500))
                 title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                 row.addArrangedSubview(title)
-                let detail = label(historyDates.string(from: record.attemptedAt) + "  ·  " + record.destination.name,
+                let detail = label(historyDates.string(from: record.attemptedAt) + "  ·  " + record.destinationName + "  ·  " + record.result.label,
                                    size: 11, color: .secondaryLabelColor)
                 detail.lineBreakMode = .byTruncatingTail
                 detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -212,7 +214,7 @@ import NotionWriterCore
             }
             renderedHistory = records
         }
-        historyMessage.stringValue = state.historyFeedback ?? (records.isEmpty ? "送信履歴はまだありません。" : "")
+        historyMessage.stringValue = state.historyFeedback ?? (records.isEmpty ? "履歴はまだありません。" : "")
         historyMessage.isHidden = historyMessage.stringValue.isEmpty
         for (record, button) in historyButtons {
             let sending = state.sendingID == record.id
@@ -220,6 +222,12 @@ import NotionWriterCore
                 button.title = "送信中…"
             } else {
                 switch record.result {
+                case .cleared, .closed:
+                    button.title = "新しいタブに復元"
+                    button.isEnabled = state.canRestore(record)
+                    button.toolTip = record.destination != nil && record.destination?.connection != state.connection
+                        ? "元の保存先に接続すると復元できます" : nil
+                    continue
                 case .sent: button.title = "送信済み · Notionで開く"
                 case .failed: button.title = "未送信 · 再送…"
                 case .uncertain: button.title = "結果を要確認…"
@@ -237,8 +245,8 @@ import NotionWriterCore
     @objc private func showHistoryContent(_ sender: NSButton) {
         guard let record = historyRecord(for: sender) else { return }
         let alert = NSAlert()
-        alert.messageText = "送信内容"
-        alert.informativeText = record.destination.name + "  ·  " + record.result.label
+        alert.messageText = record.isLocalCopy ? "下書きの内容" : "送信内容"
+        alert.informativeText = record.destinationName + "  ·  " + record.result.label
         alert.addButton(withTitle: "閉じる")
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 240))
         scroll.hasVerticalScroller = true
@@ -266,6 +274,14 @@ import NotionWriterCore
 
     @objc private func historyAction(_ sender: NSButton) {
         guard let record = historyRecord(for: sender) else { return }
+        if record.isLocalCopy {
+            guard state.canRestore(record) else { return }
+            do {
+                try state.restore(record.id)
+                restoredDraft?()
+            } catch { NSAlert(error: error).runModal() }
+            return
+        }
         if record.result == .sent {
             if let url = record.notionURL { NSWorkspace.shared.open(url) }
             return
@@ -274,7 +290,7 @@ import NotionWriterCore
         let retry = state.canRetry(record)
         let alert = NSAlert()
         alert.messageText = uncertain ? "Notionで保存結果を確認してください" : "元の保存先へ再送しますか？"
-        alert.informativeText = record.destination.name
+        alert.informativeText = record.destinationName
         if uncertain {
             alert.informativeText += "\n\nNotionに同じページがあるか確認してください。途中まで保存されたページがある場合は、内容を確認して整理してから再送してください。"
         }
@@ -411,18 +427,18 @@ import NotionWriterCore
         divider.boxType = .separator
         root.addArrangedSubview(divider)
         divider.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
-        addShortcutRow("入力をクリア", detail: "入力画面のタイトル、プロパティ、画像、本文を消去します。", recorder: clearRecorder, to: root)
+        addShortcutRow("入力をクリア", detail: "選択中のタブの入力を履歴に保存してから消去します。", recorder: clearRecorder, to: root)
 
         openRecorder.validate = { [weak self] value in
             if value == self?.state.clearShortcut { return "「入力をクリア」と異なるキーを選んでください。" }
-            if value == .send || (value.flags == .command && [UInt32(12), 13, 48].contains(value.keyCode)) {
+            if value == .send || (value.flags == .command && [UInt32(12), 13, 17, 48].contains(value.keyCode)) {
                 return "アプリで使用中の操作と異なるキーを選んでください。"
             }
             return nil
         }
         clearRecorder.validate = { value in
             if value == Shortcut.load() { return "「入力画面の呼び出し」と異なるキーを選んでください。" }
-            if value == .send || (value.flags == .command && [UInt32(0), 6, 7, 8, 9, 12, 13, 48, 43].contains(value.keyCode)) {
+            if value == .send || (value.flags == .command && [UInt32(0), 6, 7, 8, 9, 12, 13, 17, 48, 43].contains(value.keyCode)) {
                 return "アプリで使用中の操作と異なるキーを選んでください。"
             }
             return nil

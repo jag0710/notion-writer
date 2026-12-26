@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor final class FullTextPrompt {
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 484, height: 305),
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 440),
                                 styleMask: [.titled], backing: .buffered, defer: false)
     private let scroll = NSScrollView()
     private let instruction = NSTextField(wrappingLabelWithString: "")
@@ -10,11 +10,14 @@ import AppKit
     private let cancel = NSButton()
     private let confirm = NSButton()
     private let browserButton = NSButton()
+    private let safariButton = NSButton()
+    private var capture: SafariConversation?
+    var readConversation: (URL?) throws -> SafariConversation = SafariConversation.capture
     private let fileButton = NSButton()
     private let sourceActions = NSStackView()
     private var browserURL: URL?
     private var fileSelection: (() -> Void)?
-    private var onImport: ((String, String?, URL?) async -> String?)?
+    private var onImport: ((ConversationImport.Source) async -> String?)?
     private var importing = false
 
     init() {
@@ -56,6 +59,11 @@ import AppKit
         fileButton.title = "保存ファイルを選ぶ"
         fileButton.target = self
         fileButton.action = #selector(chooseFile)
+        safariButton.title = "Safariから取得"
+        safariButton.target = self
+        safariButton.action = #selector(fetchSafari)
+        safariButton.toolTip = "Gemini・Google AI Studio・ChatGPTの選択中のタブを読み取ります"
+        sourceActions.addArrangedSubview(safariButton)
         sourceActions.orientation = .horizontal
         sourceActions.addArrangedSubview(browserButton)
         sourceActions.addArrangedSubview(fileButton)
@@ -82,7 +90,8 @@ import AppKit
     }
 
     func show(in window: NSWindow, url: URL? = nil, chooseFile: (() -> Void)? = nil,
-              onImport: @escaping (String, String?, URL?) async -> String?) {
+              readSafari: Bool = false, onImport: @escaping (ConversationImport.Source) async -> String?) {
+        capture = nil
         input.string = ""
         input.clipboardFormatting = nil
         input.undoManager?.removeAllActions(withTarget: input)
@@ -90,12 +99,13 @@ import AppKit
         self.onImport = onImport
         browserURL = url
         fileSelection = chooseFile
-        instruction.stringValue = url == nil ? "コピーした内容を貼り付けてください。"
-            : "ブラウザで対話をコピーし、ここに貼り付けてください。"
-        sourceActions.isHidden = url == nil
+        instruction.stringValue = url == nil ? "Safariで対話を開いて取得するか、コピーした文章を貼り付けてください。"
+            : "Safariでこの対話を開いて取得するか、コピーした文章を貼り付けてください。"
+        browserButton.isHidden = url == nil
         fileButton.isHidden = chooseFile == nil
         window.beginSheet(panel) { [weak self] result in
             guard let self else { return }
+            self.capture = nil
             self.input.string = ""
             self.input.clipboardFormatting = nil
             self.onImport = nil
@@ -104,6 +114,35 @@ import AppKit
             self.browserURL = nil
             if result == .continue { selectFile?() }
         }
+        panel.makeFirstResponder(input)
+        if readSafari { fetchSafari() }
+    }
+
+    @objc private func fetchSafari() {
+        guard !importing, !input.hasMarkedText() else { return }
+        if input.string.isEmpty { capture = nil }
+        if !input.string.isEmpty && input.string != capture?.text {
+            feedback.stringValue = "入力した文章を保護するため、欄を空にしてから取得してください。"
+            feedback.isHidden = false
+            return
+        }
+        feedback.isHidden = false
+        feedback.stringValue = "Safariの対話を読み取り中…"
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        do {
+            let result = try readConversation(browserURL)
+            capture = result
+            input.string = result.text
+            input.clipboardFormatting = nil
+            input.undoManager?.removeAllActions()
+            input.setSelectedRange(NSRange(location: 0, length: 0))
+            input.scrollToBeginningOfDocument(nil)
+            feedback.stringValue = result.summary
+        } catch {
+            feedback.stringValue = error.localizedDescription
+        }
+        feedback.isHidden = false
         panel.makeFirstResponder(input)
     }
 
@@ -120,10 +159,16 @@ import AppKit
         guard !importing, !input.hasMarkedText(), let onImport, let parent = panel.sheetParent else { return }
         let text = input.string
         let formatting = input.clipboardFormatting.flatMap { $0.text == text ? $0 : nil }
+        let source: ConversationImport.Source
+        if let capture, capture.text == text {
+            source = .safari(capture)
+        } else {
+            source = .fullText(text, sourceURL: capture?.url ?? browserURL, html: formatting?.html, base: formatting?.base)
+        }
         setImporting(true)
         feedback.isHidden = true
         Task {
-            let error = await onImport(text, formatting?.html, formatting?.base)
+            let error = await onImport(source)
             setImporting(false)
             if let error {
                 feedback.stringValue = error
@@ -142,6 +187,8 @@ import AppKit
         confirm.title = value ? "取り込み中…" : "取り込む"
         cancel.isEnabled = !value
         fileButton.isEnabled = !value
+        safariButton.isEnabled = !value
+        browserButton.isEnabled = !value
     }
 }
 

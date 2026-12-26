@@ -10,8 +10,13 @@ if [[ $# -eq 1 && "$1" == --trial ]]; then
     BUNDLE_ID="$BUNDLE_ID.trial"
     APP_NAME="Notion Writer Trial"
     DISPLAY_NAME="Notion Writer 試験版"
+elif [[ $# -eq 1 && "$1" == --tabs-trial ]]; then
+    BUNDLE_ID="$BUNDLE_ID.trial.tabs"
+    APP_NAME="Notion Writer Tabs Trial"
+    DISPLAY_NAME="Notion Writer タブ試験版"
+    BUNDLE_VERSION="21"
 elif [[ $# -ne 0 ]]; then
-    printf 'Usage: %s [--trial]\n' "$0" >&2
+    printf 'Usage: %s [--trial|--tabs-trial]\n' "$0" >&2
     exit 2
 fi
 mkdir -p work/build/ModuleCache
@@ -50,6 +55,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>LSUIElement</key><true/>
+<key>NSAppleEventsUsageDescription</key><string>「Safariから取得」を押したときに、Safariで開いている対話を読み取り、取り込み前に表示します。</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

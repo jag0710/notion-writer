@@ -7,9 +7,12 @@ import NotionWriterCore
     private let importButton: NSButton
     private var submittedURL: URL?
 
-    init(title: String, instruction: String, fieldLabel: String) {
+    init(title: String, instruction: String, fieldLabel: String, allowsSafari: Bool = false) {
         importButton = alert.addButton(withTitle: "取り込む")
         super.init()
+        if allowsSafari {
+            alert.addButton(withTitle: "Safariから取得")
+        }
         let cancel = alert.addButton(withTitle: "キャンセル")
         cancel.keyEquivalent = "\u{1B}"
         alert.alertStyle = .informational
@@ -29,13 +32,17 @@ import NotionWriterCore
         return PagePayload.bookmarkURL(value.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    func show(in window: NSWindow, onImport: @escaping (URL) -> Void) {
+    func show(in window: NSWindow, safari: (() -> Void)? = nil, onImport: @escaping (URL) -> Void) {
         submittedURL = nil
         field.stringValue = ""
         importButton.isEnabled = false
         alert.layout()
         alert.window.initialFirstResponder = field
         alert.beginSheetModal(for: window) { [weak self] result in
+            if result == .alertSecondButtonReturn, let safari {
+                DispatchQueue.main.async { safari() }
+                return
+            }
             guard result == .alertFirstButtonReturn, let url = self?.submittedURL else { return }
             DispatchQueue.main.async { onImport(url) }
         }

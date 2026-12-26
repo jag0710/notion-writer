@@ -78,16 +78,27 @@ import NotionWriterCore
         if !flag { showWriter() }; return true
     }
     private func showWriter() {
-        if writer == nil { writer = WriterWindow(state: state) }
+        if writer == nil {
+            writer = WriterWindow(state: state)
+            writer?.openSettings = { [weak self] in self?.showSettings() }
+        }
         writer?.show()
     }
     @objc func toggle() {
         if let writer, writer.window?.isVisible == true { writer.hide() }
         else { showWriter() }
     }
+    private func windowForRestoredDraft() {
+        settings?.window?.orderOut(nil)
+        showWriter()
+        if !state.draft.body.isEmpty, writer?.bodyScroll.isHidden == true { writer?.toggleBody() }
+    }
     @objc func showSettings() {
         if settings == nil {
             settings = SettingsWindow(state: state)
+            settings?.restoredDraft = { [weak self] in
+                self?.windowForRestoredDraft()
+            }
             settings?.shortcutChanged = { [weak self] value in
                 value.save(); self?.register(value); return self?.hotKeyWarning
             }

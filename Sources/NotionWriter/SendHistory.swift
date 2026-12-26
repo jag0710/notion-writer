@@ -7,19 +7,23 @@ struct SendRecord: Codable, Equatable, Identifiable {
     static let limits = [5, 10, 20, 50, 100]
 
     enum Result: String, Codable {
-        case failed, uncertain, sent
+        case failed, uncertain, sent, cleared, closed
 
         var label: String {
             switch self {
             case .failed: return "未送信"
             case .uncertain: return "結果を要確認"
             case .sent: return "送信済み"
+            case .cleared: return "クリア"
+            case .closed: return "タブを閉じた"
             }
         }
     }
 
     let id: UUID
-    let destination: NotionDestination
+    let destination: NotionDestination?
+    var destinationName: String { destination?.name ?? "未接続" }
+    var isLocalCopy: Bool { result == .cleared || result == .closed }
     var attemptedAt: Date
     var draft: Draft
     var result: Result
@@ -57,11 +61,9 @@ struct RecentPropertyInput: Codable, Equatable {
     static let limit = 10
 
     var tags: [String: [String]]
-    var urls: [String: String]
 
     init(draft: Draft) {
         tags = draft.tags.filter { !$0.value.isEmpty }
-        urls = draft.urls.filter { !$0.value.isEmpty }
     }
 
     func available(in schema: Schema) -> Self {
@@ -72,25 +74,19 @@ struct RecentPropertyInput: Codable, Equatable {
             let selected = (tags[property.id] ?? []).filter { optionIDs.contains($0) }
             if !selected.isEmpty { input.tags[property.id] = selected }
         }
-        let urlIDs = Set(schema.urls.map(\.id))
-        input.urls = urls.filter { urlIDs.contains($0.key) }
         return input
     }
 
     struct Summary: Equatable {
         let tags: [TagOption]
-        let urls: [String]
 
-        var text: String {
-            let values = tags.map(\.name) + urls
-            return values.isEmpty ? "プロパティ入力なし" : values.joined(separator: "  ·  ")
-        }
+        var text: String { tags.map(\.name).joined(separator: "  ·  ") }
     }
 
     func summary(in schema: Schema) -> Summary {
         let options = schema.tags.flatMap { property in
             (tags[property.id] ?? []).compactMap { id in property.options.first { $0.id == id } }
         }
-        return Summary(tags: options, urls: schema.urls.compactMap { urls[$0.id] })
+        return Summary(tags: options)
     }
 }

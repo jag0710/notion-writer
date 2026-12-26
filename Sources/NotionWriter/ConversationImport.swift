@@ -4,6 +4,7 @@ import NotionWriterCore
 enum ConversationImport {
     enum Source: Sendable {
         case url(URL)
+        case safari(SafariConversation)
         case fullText(String, sourceURL: URL? = nil, html: String? = nil, base: URL? = nil)
         case aiStudio(url: URL, file: URL, remember: Bool)
     }
@@ -21,6 +22,9 @@ enum ConversationImport {
         var bookmark: AIStudioAccess.Bookmark?
         var clipboardHTML: (String, URL?)?
         switch source {
+        case .safari(let capture):
+            transcript = capture.transcript
+            url = capture.url
         case .url(let original):
             let link = try ConversationLink(original)
             if case .aiStudio = link {
@@ -36,6 +40,7 @@ enum ConversationImport {
             switch sourceURL.flatMap({ try? ConversationLink($0) }) {
             case .chatGPTPrivate, .chatGPTShared: role = "assistant"
             case .aiStudio: role = "model"
+            case .gemini: role = "gemini"
             case nil: role = "ai"
             }
             transcript = try FullTextImport.transcript(text, assistantRole: role)
@@ -46,7 +51,7 @@ enum ConversationImport {
                 throw WriterError.validation("Google AI Studioの対話URLを確認してください。")
             }
             transcript = try AIStudioAccess.read(file: file)
-            if remember, let data = AIStudioAccess.makeBookmark(for: file) {
+            if remember, id != "new_chat", let data = AIStudioAccess.makeBookmark(for: file) {
                 bookmark = AIStudioAccess.Bookmark(id: id, data: data)
             }
             url = original
