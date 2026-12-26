@@ -41,15 +41,15 @@ enum GoogleAIMode {
                 remaining = remaining[range.upperBound...]
             }
             questions.append(question)
-            blocks += try MarkdownBody.blocks("## あなた")
+            blocks.append(Transcript.speaker("あなた"))
             blocks.append(WebClip.block("paragraph", runs: WebClip.textRuns(question, link: nil)))
-            blocks += try MarkdownBody.blocks("## Google AI モード")
-            blocks += answer.map(unlink)
+            blocks.append(Transcript.speaker("Google AI モード"))
+            blocks += answer
         }
         let displayed = questions.count <= 3 ? questions : [questions[0], "…", questions[questions.count - 1]]
         let summary = displayed.map { $0.count > 24 ? String($0.prefix(24)) + "…" : $0 }.joined(separator: "  /  ")
-        return .init(blocks: blocks, title: Transcript(turns: [], title: questions[0]).suggestedTitle(from: blocks),
-                     url: url, aiStudioBookmark: nil,
+        return try ConversationImport.textOnly(blocks, transcript: Transcript(turns: [], title: questions[0]),
+                     url: url,
                      summary: "Google 検索・AI モード　\(questions.count)往復\n" + String(summary.prefix(110)))
     }
 
@@ -73,22 +73,6 @@ enum GoogleAIMode {
                 sanitize(child)
             }
         }
-    }
-
-    /// Keep the visible words, marks and block structure. Never restore
-    /// destinations from Google search cards or inline anchors.
-    static func unlink(_ block: [String: Any]) -> [String: Any] {
-        guard let kind = block["type"] as? String, var body = block[kind] as? [String: Any],
-              let runs = body["rich_text"] as? [[String: Any]] else { return block }
-        body["rich_text"] = runs.map { run in
-            guard var text = run["text"] as? [String: Any], text.removeValue(forKey: "link") != nil else { return run }
-            var result = run
-            result["text"] = text
-            return result
-        }
-        var result = block
-        result[kind] = body
-        return result
     }
 
     /// A plain paste has no reliable image or link boundaries. Prefer leaving

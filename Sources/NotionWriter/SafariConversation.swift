@@ -160,7 +160,7 @@ struct SafariConversation {
       const selector = gemini ? 'user-query,model-response' :
         studio ? 'ms-chat-turn,ms-prompt-turn,[data-turn-role]' :
         '[data-message-author-role="user"],[data-message-author-role="assistant"]';
-      const omit = 'script,style,button,nav,aside,textarea,form,input,svg,[hidden],[aria-hidden="true"],[role="button"],[contenteditable="true"],model-thoughts,ms-thought-chunk,ms-thoughts,ms-thoughts-container,ms-thought-block,ms-thinking-chunk,[role="toolbar"],thinking-panel,.thinking-panel,.thoughts,.thought-chunk,[data-is-thought="true"],.cdk-visually-hidden,.sr-only';
+      const omit = 'script,style,button,nav,aside,iframe,canvas,img,picture,video,audio,[role="img"],[data-testid*="citation"],[data-testid="sources"],[data-testid="web-search-source"],.citation,.source-pill,textarea,form,input,svg,[hidden],[aria-hidden="true"],[role="button"],[contenteditable="true"],model-thoughts,ms-thought-chunk,ms-thoughts,ms-thoughts-container,ms-thought-block,ms-thinking-chunk,[role="toolbar"],thinking-panel,.thinking-panel,.thoughts,.thought-chunk,[data-is-thought="true"],.cdk-visually-hidden,.sr-only';
       function shown(el) {
         if (el.closest(omit)) return false;
         for (let p = el; p; p = p.parentElement) {
@@ -175,14 +175,22 @@ struct SafariConversation {
         const css = getComputedStyle(node);
         if (css.display === 'none' || css.visibility === 'hidden') return '';
         if (node.tagName === 'BR') return '\n';
+        if (node.tagName === 'TR') {
+          const row = Array.from(node.cells, cell => read(cell).trim().replace(/\s+/g,' '));
+          return '\n' + row.join('　') + '\n';
+        }
         const body = Array.from(node.childNodes,read).join('');
         if (!body.trim()) return body;
         if (node.tagName === 'PRE') return '\n~~~\n' + body + '\n~~~\n';
-        if (node.tagName === 'A' && /^https?:\/\//i.test(node.href) && !node.closest('pre'))
-          return '[' + body.replace(/[\[\]]/g,'\\$&') + '](<' + node.href + '>)';
-        if (node.tagName === 'LI') return '\n- ' + body.trim() + '\n';
-        if (/^H[1-6]$/.test(node.tagName)) return '\n### ' + body.trim() + '\n';
-        if (node.tagName === 'TD' || node.tagName === 'TH') return body + '\t';
+        // Keep a metric and its label together, only within the same small card.
+        if (!studio && !gemini && node.children.length >= 2 && node.children.length <= 3) {
+          const fields = body.trim().split(/\s*\n\s*/);
+          if (fields.length >= 2 && fields.length <= 3 && fields[0].length <= 42 &&
+              /^(?:v?\d[\d.,]*)(?:\s*[%％]|件|人|万|[kKmM])?$/.test(fields[1])) {
+            fields[1] = fields[1].replace(/\s+([%％])/,'$1');
+            return '\n' + fields.join('　') + '\n';
+          }
+        }
         return /^(block|flex|grid|list-item|table-row)$/.test(css.display) ? '\n'+body+'\n' : body;
       }
       const clean = text => text.replace(/\n[ \t]+\n/g,'\n\n').replace(/\n{3,}/g,'\n\n').trim();
@@ -208,7 +216,8 @@ struct SafariConversation {
           body = turn.querySelector('.user-prompt-container,.model-prompt-container,.turn-content,.chat-turn-content,.prompt-content,ms-prompt-content');
         } else {
           user = turn.dataset.messageAuthorRole === 'user';
-          body = turn.querySelector(user ? '.whitespace-pre-wrap' : '.markdown');
+          // One assistant turn may have several markdown sections around widgets.
+          body = user ? turn.querySelector('.whitespace-pre-wrap') : turn;
         }
         const target = body || turn;
         const chunks = studio ? Array.from(target.querySelectorAll('ms-text-chunk')).filter(shown) : [];
@@ -229,7 +238,7 @@ struct SafariConversation {
       }
       if (studio && entries.filter(t=>t.user).length > entries.filter(t=>!t.user).length) skipped++;
       const main = document.querySelector('main,[role="main"],ms-chat-session,.conversation-container');
-      const fallback = !entries.length && main && shown(main) ? clean(read(main)) : null;
+      const fallback = (gemini || studio) && !entries.length && main && shown(main) ? clean(read(main)) : null;
       const result = JSON.stringify({url:location.href,count:slots.length,entries,skipped,fallback});
       return result.length > 10485760 ? 'too-large' : result;
     })()

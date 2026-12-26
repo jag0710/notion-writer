@@ -34,8 +34,47 @@ extension AppVerification {
         let raw = try await read(gemini, html: fixture)
         let capture = try SafariConversation.parse(raw)
         try require(capture.transcript.turns.map(\.speaker) == ["user", "gemini", "user", "gemini"] &&
-                    capture.text.contains("https://example.org/") && capture.summary.contains("最後の答え") &&
+                    capture.text.contains("リンク") && !capture.text.contains("https://example.org/") && capture.summary.contains("最後の答え") &&
                     !capture.text.contains("除外"), "Gemini ordering, links, hidden text or preview")
+        let chat = try await read("https://chatgpt.com/c/aaaaaaa1-0000-4000-8000-000000000001", html: """
+        <aside>履歴</aside>
+        <div data-message-author-role="user"><div class="whitespace-pre-wrap">進捗を教えて</div></div>
+        <div data-message-author-role="assistant">
+        <div class="markdown"><h1>開発状況</h1><p>概要は<a href="https://example.org">こちら</a>です。<button>GitHub +2</button></p></div>
+        <div style="display:grid">
+          <div><span>最新リリース</span><h1>v1.0</h1><div>本日公開</div></div>
+          <div><span>スター</span><h1>12,300</h1></div>
+        </div>
+        <div class="markdown"><h2>対応状況</h2>
+        <table><tr><th>機能</th><th>状況</th></tr><tr><td>出力</td><td>実装済み</td></tr><tr><td>入力</td><td>開発中</td></tr></table></div>
+        <div><div>対応率</div><div><span>75</span><span> %</span></div></div>
+        <div class="markdown"><p>結論も残す</p><img alt="サムネイル"><button>コピーする</button></div>
+        </div>
+        <div data-message-author-role="user">もう一度</div>
+        <div data-message-author-role="assistant"><span data-testid="citation">参照先</span>最後の回答</div>
+        """)
+        let result = try await ConversationImport.prepare(.safari(SafariConversation.parse(chat)))
+        let body = result.blocks.map { FullTextFormatting.text(in: $0) }.joined(separator: "\n")
+        try require(body == """
+        あなた
+        進捗を教えて
+        ChatGPT
+        開発状況
+        概要はこちらです。
+        最新リリース　v1.0　本日公開
+        スター　12,300
+        対応状況
+        機能　状況
+        出力　実装済み
+        入力　開発中
+        対応率　75%
+        結論も残す
+        あなた
+        もう一度
+        ChatGPT
+        最後の回答
+        """ && result.blocks.allSatisfy { $0["type"] as? String == "paragraph" },
+                    "ChatGPT lost text around a card, retained controls, or reordered turns: " + body)
         let invalid = try await read("https://gemini.google.com.invalid/app/abcd0123", html: fixture)
         try require(invalid.isEmpty && (try? SafariConversation.parse(raw, expectedURL: URL(string: studio))) == nil,
                     "Unexpected service or conversation accepted")
@@ -86,7 +125,7 @@ extension AppVerification {
             return view.subviews.compactMap { action(title, in: $0) }.first
         }
         try require(reads == 0 && pastes == 0 && sheet.frame.height < 250, "Opening the compact chooser read Safari")
-        action("Safariから取得", in: sheet.contentView!)?.performClick(nil)
+        action("選択中のタブを取得", in: sheet.contentView!)?.performClick(nil)
         try require(reads == 1 && state.draft.isEmpty, "Safari was not explicitly read once or wrote to the draft")
         func confirm(_ view: NSView) -> NSButton? {
             if let button = view as? NSButton, button.title == "本文に追加" { return button }
@@ -100,11 +139,11 @@ extension AppVerification {
         let beforePaste = state.draft
         prompt.show(in: window) { _ in "Unexpected commit" }
         guard let chooser = window.attachedSheet else { throw CheckFailure.failed("Missing chooser") }
-        action("貼り付け", in: chooser.contentView!)?.performClick(nil)
+        action("全文貼り付け   ⌘V", in: chooser.contentView!)?.performClick(nil)
         for _ in 0..<200 where confirm(chooser.contentView!) == nil { try await Task.sleep(for: .milliseconds(10)) }
         try require(pastes == 1 && reads == 1 && confirm(chooser.contentView!) != nil &&
                     state.draft == beforePaste, "Paste action did not preview independently of Safari")
         window.endSheet(chooser, returnCode: .cancel)
-        print("PASS: Safari script compilation, offline WebKit Gemini/AI Studio, origin checks, preview and insertion")
+        print("PASS: Safari script compilation, offline WebKit ChatGPT/Gemini/AI Studio, origin checks, preview and insertion")
     }
 }

@@ -30,8 +30,6 @@ import NotionWriterCore
     private let tabs = NSTabView()
     private let historyLimitButton = NSPopUpButton()
     private let historyRows = stack(.vertical, spacing: 14)
-    private let aiStudioDetail = label("", size: 12, color: .secondaryLabelColor)
-    private let disconnectAIStudioButton = NSButton(title: "ファイル接続を解除", target: nil, action: nil)
     private let historyMessage = label("", size: 11, color: .secondaryLabelColor)
     private var renderedHistory: [SendRecord] = []
     private var historyButtons: [(SendRecord, NSButton)] = []
@@ -104,22 +102,11 @@ import NotionWriterCore
     }
     private func buildImportTab(_ root: NSStackView) {
         root.addArrangedSubview(label("対話取り込み", size: 16))
-        explain("SafariでGemini・Google AI Studio・ChatGPTの対話を開き、「Safariから取得」を押します。読み込まれた発言を確認してから本文に追加できます。", in: root)
+        explain("SafariでGemini・Google AI Studio・ChatGPTの対話を開き、「選択中のタブを取得」を押します。読み込まれた発言を確認してから本文に追加できます。", in: root)
         explain(SafariConversation.permissions, in: root)
-        explain("Google 検索のAI モードでは、ページを全選択してコピーし、「対話を取り込む」に貼り付けます。Safariの操作権限は不要です。", in: root)
-        root.addArrangedSubview(aiStudioDetail)
-        disconnectAIStudioButton.target = self
-        disconnectAIStudioButton.action = #selector(disconnectAIStudio)
-        root.addArrangedSubview(disconnectAIStudioButton)
-        root.setCustomSpacing(24, after: disconnectAIStudioButton)
-
+        explain("Google 検索のAI モードでは、ページを全選択してコピーし、「対話を取り込む」→「全文貼り付け」を押します。Safariの操作権限は不要です。", in: root)
         root.addArrangedSubview(label("記事取り込み", size: 16))
         explain("元の記事URLをURLプロパティに記録し、本文中のリンクを保持します。", in: root)
-    }
-
-    @objc private func disconnectAIStudio() {
-        do { try state.disconnectAIStudioFiles(); update() }
-        catch { NSAlert(error: error).runModal() }
     }
 
     private func buildHistoryTab(_ root: NSStackView) {
@@ -478,9 +465,6 @@ import NotionWriterCore
     func show() { update(); NSApp.activate(ignoringOtherApps: true); window?.makeKeyAndOrderFront(nil) }
     func update() {
         if tabs.selectedTabViewItem?.identifier as? String == "履歴" { updateHistory() }
-        let fileCount = state.aiStudioFileCount
-        aiStudioDetail.stringValue = "Google AI Studioの登録済みファイル  \(fileCount)件"
-        disconnectAIStudioButton.isEnabled = fileCount > 0 && !state.importingImages
         connectButton.isEnabled = !state.busy && !state.syncing && !state.importingImages && !connecting
         database.isEnabled = connectButton.isEnabled
         token.isEnabled = connectButton.isEnabled

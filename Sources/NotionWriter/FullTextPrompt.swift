@@ -14,10 +14,8 @@ import NotionWriterCore
     private let back = NSButton()
     private let browserButton = NSButton()
     private let safariButton = NSButton()
-    private let fileButton = NSButton()
     private let sourceActions = NSStackView()
     private var browserURL: URL?
-    private var savedFile: ((String) -> URL?)?
     private var onImport: ((ConversationImport.Source) async -> String?)?
     private var prepared: ConversationImport.Prepared?
     private var preparing: Task<Void, Never>?
@@ -28,19 +26,19 @@ import NotionWriterCore
     private let editor = NSView()
     private let primary = NSButton()
     private let pasteButton = NSButton()
-    private let other = NSPopUpButton(frame: .zero, pullsDown: true)
     private let hint = NSTextField(wrappingLabelWithString: "")
     private var atStart: Bool { panel.contentView === launcher }
     var clipboard: () -> NSPasteboard = { .general }
 
     private func buildLauncher() {
-        primary.title = "Safariから取得"
+        primary.title = "選択中のタブを取得"
         primary.target = self
         primary.action = #selector(fetchSafari)
         primary.bezelStyle = .rounded
         primary.controlSize = .large
         primary.font = .systemFont(ofSize: 16, weight: .semibold)
         primary.image = NSImage(systemSymbolName: "safari", accessibilityDescription: nil)
+        primary.toolTip = "Safariの手前のウインドウで選択中のタブを読み取ります"
         primary.imagePosition = .imageLeading
         primary.imageHugsTitle = true
         primary.keyEquivalent = "\r"
@@ -49,7 +47,11 @@ import NotionWriterCore
         hint.font = .systemFont(ofSize: 12)
         hint.alignment = .center
         hint.preferredMaxLayoutWidth = 354
-        pasteButton.title = "貼り付け"
+        let label = NSMutableAttributedString(string: "全文貼り付け", attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .medium)])
+        label.append(NSAttributedString(string: "   ⌘V", attributes: [.font: NSFont.systemFont(ofSize: 12),
+                                                                .foregroundColor: NSColor.secondaryLabelColor]))
+        pasteButton.attributedTitle = label
+        pasteButton.setAccessibilityLabel("全文貼り付け")
         pasteButton.bezelStyle = .rounded
         pasteButton.target = self
         pasteButton.action = #selector(pasteFromClipboard)
@@ -58,16 +60,9 @@ import NotionWriterCore
         pasteButton.keyEquivalent = "v"
         pasteButton.keyEquivalentModifierMask = [.command]
         pasteButton.toolTip = "コピーした対話や共有URLを貼り付けます（⌘V）"
-        other.addItem(withTitle: "その他")
-        for (label, action) in [("対話URL・テキストを入力…", #selector(showInput)),
-                                ("AI Studioファイル…", #selector(chooseFile))] {
-            let item = NSMenuItem(title: label, action: action, keyEquivalent: "")
-            item.target = self
-            other.menu?.addItem(item)
-        }
         let close = NSButton(title: "キャンセル", target: self, action: #selector(cancelImport))
         close.keyEquivalent = "\u{1B}"
-        let row = NSStackView(views: [pasteButton, other, NSView(), close])
+        let row = NSStackView(views: [pasteButton, NSView(), close])
         row.spacing = 8
         let stack = NSStackView(views: [primary, hint, row])
         stack.orientation = .vertical
@@ -92,7 +87,7 @@ import NotionWriterCore
         panel.contentMinSize = .zero
         panel.contentView = launcher
         setBusy(false)
-        message("Gemini・Google AI Studio・ChatGPT の選択中のタブ")
+        message("Safari  ·  Gemini・Google AI Studio・ChatGPT")
         panel.makeFirstResponder(primary)
     }
 
@@ -167,11 +162,10 @@ import NotionWriterCore
         confirm.keyEquivalentModifierMask = [.command]
         configure(back, "戻る", #selector(goBack), "chevron.backward")
         configure(browserButton, "ブラウザで開く", #selector(openBrowser))
-        configure(fileButton, "AI Studioファイル…", #selector(chooseFile), "doc")
-        configure(safariButton, "Safariから取得", #selector(fetchSafari), "safari")
+        configure(safariButton, "選択中のタブを取得", #selector(fetchSafari), "safari")
         safariButton.toolTip = "Gemini・Google AI Studio・ChatGPTの選択中のタブを読み取ります"
         sourceActions.orientation = .horizontal
-        [safariButton, fileButton, browserButton].forEach { sourceActions.addArrangedSubview($0) }
+        [safariButton, browserButton].forEach { sourceActions.addArrangedSubview($0) }
         sourceActions.spacing = 8
         let spacer = NSView()
         let buttons = NSStackView(views: [back, spacer, cancel, confirm])
@@ -196,9 +190,8 @@ import NotionWriterCore
         ])
     }
 
-    func show(in window: NSWindow, savedFile: ((String) -> URL?)? = nil,
+    func show(in window: NSWindow,
               onImport: @escaping (ConversationImport.Source) async -> String?) {
-        self.savedFile = savedFile
         self.onImport = onImport
         resetField()
         showLauncher()
@@ -210,7 +203,6 @@ import NotionWriterCore
             self.resetField()
             self.preview.string = ""
             self.browserURL = nil
-            self.savedFile = nil
             self.onImport = nil
         }
     }
@@ -228,7 +220,7 @@ import NotionWriterCore
         return url
     }
 
-    @objc private func showInput() {
+    private func showInput() {
         expand()
         prepared = nil
         preview.string = ""
@@ -248,25 +240,18 @@ import NotionWriterCore
 
     private func updateInput() {
         let link = (browserURL ?? typedURL).flatMap { try? ConversationLink($0) }
-        let studio: Bool
-        if case .aiStudio = link { studio = true } else { studio = false }
         sourceActions.isHidden = link == nil
-        fileButton.isHidden = !studio
         let available = input.string.isEmpty || typedURL != nil
         safariButton.isEnabled = available
-        fileButton.isEnabled = available
         confirm.title = typedURL == nil ? "プレビュー" : "URLから取得"
         if let url = browserURL {
             message("元の対話　" + (url.host ?? ""))
         } else if let link {
             switch link {
             case .chatGPTShared: message("ChatGPTの公開共有ページから取得します。")
-            case .aiStudio:
-                confirm.title = "ファイルを確認"
-                message("登録済みのファイルを確認します。保存ファイルの選択もできます。")
             default:
                 confirm.title = "本文を貼り付ける"
-                message("Safariから取得するか、次の画面でコピーした本文を貼り付けてください。")
+                message("Safariでこの対話を開いて「選択中のタブを取得」を押すか、次の画面で本文を貼り付けてください。")
             }
         } else {
             message("Google 検索のAI モードは、ページ全体を ⌘A → ⌘C でコピーできます。")
@@ -350,20 +335,6 @@ import NotionWriterCore
         if let browserURL { NSWorkspace.shared.open(browserURL) }
     }
 
-    @objc private func chooseFile() {
-        guard preparing == nil, !importing, input.string.isEmpty || typedURL != nil else { return }
-        let url = browserURL ?? typedURL
-        let picker = NSOpenPanel()
-        picker.title = "Google AI Studioの対話ファイル"
-        picker.prompt = "プレビュー"
-        picker.canChooseDirectories = false
-        picker.allowsMultipleSelection = false
-        picker.beginSheetModal(for: panel) { [weak self] result in
-            guard result == .OK, let self, let file = picker.url else { return }
-            prepare(.aiStudio(url: url, file: file, remember: url != nil))
-        }
-    }
-
     @objc private func goBack() {
         if browserURL == nil && input.string.isEmpty {
             showLauncher()
@@ -391,10 +362,7 @@ import NotionWriterCore
             guard let url = typedURL, let link = try? ConversationLink(url) else { preparePaste(); return }
             switch link {
             case .chatGPTShared: prepare(.url(url))
-            case .aiStudio(let id):
-                if let file = savedFile?(id) { prepare(.aiStudio(url: url, file: file, remember: false)) }
-                else { bindURL(url) }
-            case .chatGPTPrivate, .gemini: bindURL(url)
+            case .chatGPTPrivate, .gemini, .aiStudio: bindURL(url)
             }
             return
         }
@@ -410,7 +378,7 @@ import NotionWriterCore
     }
 
     private func setBusy(_ value: Bool) {
-        [primary, pasteButton, other].forEach { $0.isEnabled = !value }
+        [primary, pasteButton].forEach { $0.isEnabled = !value }
         input.isEditable = !value
         confirm.isEnabled = !value
         cancel.isEnabled = !importing

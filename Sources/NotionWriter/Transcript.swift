@@ -5,16 +5,10 @@ struct Transcript: Sendable {
     struct Turn: Sendable {
         let speaker: String
         let markdown: String
-        let citations: [String: String]
-
-        init(speaker: String, markdown: String, citations: [String: String] = [:]) {
-            self.speaker = speaker
-            self.markdown = markdown
-            self.citations = citations
-        }
 
         var formattedMarkdown: String {
-            speaker == "user" ? markdown : TranscriptFormatting.assistantMarkdown(markdown, citations: citations)
+            let text = speaker == "user" ? markdown : TranscriptFormatting.assistantMarkdown(markdown)
+            return text.replacingOccurrences(of: #"!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)"#, with: "", options: .regularExpression)
         }
 
         var heading: String? {
@@ -63,11 +57,17 @@ struct Transcript: Sendable {
         return prefix == text ? prefix : prefix + "…"
     }
 
+    // A distinct intermediate marker keeps a genuine heading such as “AI”
+    // from being mistaken for a speaker if a turn has only an image or URL.
+    static func speaker(_ name: String) -> [String: Any] {
+        WebClip.block("speaker", runs: WebClip.textRuns(name, link: nil))
+    }
+
     func blocks() throws -> [[String: Any]] {
         try turns.flatMap { turn in
             let body = try MarkdownBody.blocks(turn.formattedMarkdown)
             guard let heading = turn.heading, !body.isEmpty else { return body }
-            return try MarkdownBody.blocks("## " + heading) + body
+            return [Self.speaker(heading)] + body
         }
     }
 }

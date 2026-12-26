@@ -831,7 +831,7 @@ final class WriterPanel: NSPanel {
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
         propertyPickers.forEach { $0.collapse() }
         let revision = state.draftRevision
-        fullTextPrompt.show(in: window, savedFile: { [weak self] id in self?.state.aiStudioFile(for: id) }) { [weak self] source in
+        fullTextPrompt.show(in: window) { [weak self] source in
             guard let self else { return "入力画面を開き直してください。" }
             guard state.draftRevision == revision else { return "下書きが変わりました。元のタブを確認してください。" }
             let inserted = await importConversation(source)

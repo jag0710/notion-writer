@@ -22,18 +22,17 @@ enum TranscriptFormatting {
     private static let widgets = try! NSRegularExpression(pattern: #"\uE200([a-z][a-z_0-9]*)\uE202([^\uE200\uE201]*)\uE201"#)
 
     static let widgetFields = [
-        "title", "question", "caption", "alt", "alt_text", "description", "label", "text", "options", "choices", "cards", "items", "images"
+        "title", "question", "caption", "description", "label", "text", "options", "choices", "cards", "items", "value"
     ]
 
     private static let layoutTags = try! NSRegularExpression(
         pattern: #"\x60+[^\x60\n]*\x60+|<(/?)([A-Za-z][A-Za-z0-9-]*)(?=[\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*)>"#)
-    private static let referenceIDs = try! NSRegularExpression(pattern: #""([A-Za-z0-9_]+)""#)
     private static let containers: Set<String> = ["grid", "grid-item", "card", "box", "row", "column", "stack", "panel"]
     private static let fields: Set<String> = [
         "caption", "title", "label", "value", "text", "paragraph", "heading", "badge", "icon", "divider", "spacer"
     ]
 
-    static func assistantMarkdown(_ source: String, citations: [String: String] = [:]) -> String {
+    static func assistantMarkdown(_ source: String) -> String {
         guard source.contains("<") || source.contains("\u{E200}") else { return source }
         let withoutMarkers = removingPrivateMarkers(source)
         let explicitlyClosed = Set(["grid", "card"].filter { withoutMarkers.contains("</" + $0 + ">") })
@@ -67,10 +66,7 @@ enum TranscriptFormatting {
                 let attributes = source.substring(with: match.range(at: 3)).trimmingCharacters(in: .whitespaces)
                 var replacement = ""
                 if name == "cite", !closing, attributes.hasPrefix("refs="), attributes.hasSuffix("/") {
-                    let quoted = attributes as NSString
-                    let references = referenceIDs.matches(in: attributes, range: NSRange(location: 0, length: quoted.length))
-                        .compactMap { citations[quoted.substring(with: $0.range(at: 1))] }
-                    if !references.isEmpty { replacement = "（" + references.joined(separator: " / ") + "）" }
+                    // Omit source widgets from conversation text.
                 } else if containers.contains(name) {
                     if closing {
                         guard let index = layout.lastIndex(of: name) else { continue }
@@ -133,7 +129,8 @@ enum TranscriptFormatting {
             for match in matches.reversed() {
                 let type = (line as NSString).substring(with: match.range(at: 1))
                 let data = (line as NSString).substring(with: match.range(at: 2))
-                let label = type == "entity" ? entityLabel(data) : widgetLabel(data)
+                let label = type == "entity" ? entityLabel(data) :
+                    (type.contains("image") || type == "cite" ? nil : widgetLabel(data))
                 cleaned.replaceCharacters(in: match.range, with: label ?? "")
             }
             let text = cleaned as String

@@ -24,6 +24,15 @@ enum FullTextImport {
             lines.removeFirst(navEnd + 1)
         }
 
+        // Safari's full-page plain text may include ChatGPT history and a composer footer.
+        if let start = lines.firstIndex(where: { ["あなたの発言", "you said"].contains(trim($0).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ":："))) }),
+           lines[..<start].contains(where: { ["コンテンツへとスキップする", "コンテンツへスキップ", "Skip to content"].contains(trim($0)) }),
+           lines[start...].contains(where: { role(for: trim($0).trimmingCharacters(in: CharacterSet(charactersIn: ":：")), defaultAssistant: "ai") == "assistant" }) {
+            lines.removeFirst(start)
+            if let end = lines.lastIndex(where: { $0.hasPrefix("ChatGPT の回答は必ずしも正しいとは限りません") || $0.hasPrefix("ChatGPT can make mistakes.") }) {
+                lines.removeSubrange(end...)
+            }
+        }
         let prose = proseFlags(lines)
         let hasGoogleFooter = lines.indices.contains { prose[$0] && trim(lines[$0]) == answerFooters[0] }
         if !isFullPage && !hasGoogleFooter {
@@ -166,7 +175,7 @@ enum FullTextImport {
     }
 
     private static let userLabels = ["あなた", "ユーザー", "user", "you", "you said", "あなたの発言"]
-    private static let assistantLabels = ["assistant", "ai", "アシスタント", "chatgpt", "chatgpt said",
+    private static let assistantLabels = ["assistant", "ai", "アシスタント", "chatgpt", "chatgpt said", "chatgpt の発言", "chatgptの発言",
                                           "claude", "gemini", "model", "モデル", "google ai studio", "google ai モード"]
 
     static func role(for label: String, defaultAssistant: String) -> String? {
@@ -174,7 +183,7 @@ enum FullTextImport {
         if userLabels.contains(name) { return "user" }
         guard assistantLabels.contains(name) else { return nil }
         switch name {
-        case "chatgpt", "chatgpt said": return "assistant"
+        case "chatgpt", "chatgpt said", "chatgpt の発言", "chatgptの発言": return "assistant"
         case "google ai studio": return "model"
         case "claude", "gemini": return name
         default: return defaultAssistant

@@ -51,21 +51,21 @@ extension AppVerification {
         let current = writer.bodyEditor.string
         let suggested = try await ConversationImport.prepare(.url(shared)) { _ in try ChatShare.parse(html) }
         try require(suggested.title == "共有対話のタイトル", "Shared conversation title did not reach the importer")
-        func headingsHavePrototypeSpacing(_ editor: NSTextView) -> Bool {
+        func speakersUseParagraphSpacing(_ editor: NSTextView) -> Bool {
             let range = (editor.string as NSString).range(of: "ChatGPT")
             guard range.location != NSNotFound,
                   let style = editor.textStorage?.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle else { return false }
-            return abs(style.paragraphSpacingBefore - 17 * writer.bodyEditor.baseFont.pointSize / 15) < 0.01
+            return abs(style.paragraphSpacingBefore) < 0.01
         }
-        try require(headingsHavePrototypeSpacing(writer.bodyEditor) && state.draft.usesTranscriptLayout,
-                    "The imported headings lost the prototype spacing")
+        try require(speakersUseParagraphSpacing(writer.bodyEditor) && state.draft.usesTranscriptLayout,
+                    "Speaker was not plain text")
         let reopened = try Self.state(root: location)
         let reopenedWriter = WriterWindow(state: reopened)
         reopenedWriter.toggleBody()
-        try require(headingsHavePrototypeSpacing(reopenedWriter.bodyEditor), "Reopening the draft lost the transcript layout")
+        try require(speakersUseParagraphSpacing(reopenedWriter.bodyEditor), "Reopening the draft lost the transcript layout")
         let order = ["既存メモ", "元の項目", "あなた", "質問の本文", "ChatGPT", "元の見出し", "一番目", "二番目"]
         try require(containsInOrder(current, order), "Preview order or Markdown structure was lost")
-        try require(current.contains("画像の説明") && current.contains("投票の質問") && current.contains("選択肢A") &&
+        try require(!current.contains("画像の説明") && current.contains("投票の質問") && current.contains("選択肢A") &&
                     !current.contains("INTERNAL_ONLY") && !current.contains("\u{E200}") && !current.contains("{\""),
                     "Widget text is missing, or internal content leaked into the editor")
 
@@ -90,13 +90,13 @@ extension AppVerification {
         let links = conversationLinks(blocks)
         try require(state.draft.isEmpty && containsInOrder(document, order) &&
                     containsInOrder(document, ["動画の補足", "前書き", "別サービスの答え", "普通の記録\n改行を保持する", "最後の段落"]) &&
-                    blocks.contains { $0["type"] as? String == "heading_3" } &&
+                    !blocks.contains { $0["type"] as? String == "heading_3" } &&
                     blocks.contains { $0["type"] as? String == "bulleted_list_item" } &&
                     properties?["url"]?["url"] as? String == shared.absoluteString &&
                     properties?["other"]?["url"] as? String == "https://example.com/other" &&
                     (properties?["notes"]?["multi_select"] as? [[String: String]])?.compactMap { $0["id"] } == ["memo", "ai"] &&
-                    links.contains("https://example.com/source"),
-                    "Notion request lost the bookmark-free URL, paragraph breaks, links, or ordered content")
+                    links.isEmpty && document.contains("根拠"),
+                    "Notion request lost the bookmark-free URL, paragraph breaks, link labels, or ordered content")
         let privateURL = URL(string: "https://chatgpt.com/c/" + id)!
         let aiURL = URL(string: "https://aistudio.google.com/prompts/abcdef12345")!
         let privateBrowser = await writer.importConversation(.fullText("You said: 質問\nChatGPT said: 回答", sourceURL: privateURL))
@@ -129,10 +129,10 @@ extension AppVerification {
         try require(cleaned.title == "貼り付けの題名" && widgetText.contains("指標 — 123件") &&
                     widgetText.contains("引用のついた文") && !widgetText.contains("<grid") &&
                     !widgetText.contains("turn1search1") && widgetText.contains("<card gap={1}>") &&
-                    cleaned.blocks.contains { $0["type"] as? String == "code" &&
+                    cleaned.blocks.contains { $0["type"] as? String == "paragraph" &&
                         conversationText([$0]).contains("<card><title>コード例</title></card>") },
                     "Shared widget cleanup damaged visible text, title or code samples")
-        print("PASS: AppKit import titles and AI tag, link and layout preservation, widget cleanup and cancellation")
+        print("PASS: AppKit import titles and AI tag, plain conversation text, widget cleanup and cancellation")
     }
 
     private static func verifyGoogleSelection() async throws {
@@ -174,8 +174,8 @@ extension AppVerification {
                                               "資料を読む", "例を挙げて", "海風", "例を挙げて", "陸風"]) &&
                     !["出典", "参照先", "画像タイトル", "PRO", "+3", "抜粋", "パーソナライズ", "スキップ"].contains(where: visible.contains) &&
                     conversationLinks(result.blocks).isEmpty &&
-                    result.blocks.contains { $0["type"] as? String == "numbered_list_item" },
-                    "Search paste lost repeated questions, links or lists, or included browser chrome")
+                    result.blocks.allSatisfy { $0["type"] as? String == "paragraph" },
+                    "Search paste lost repeated questions or list text, or included browser chrome")
         let more = try await ConversationImport.prepare(.fullText(text + "\n末尾も大切", html: html))
         try require(conversationText(more.blocks).contains("末尾も大切"), "Incomplete HTML dropped the tail")
         let plain = header + "問い\n最初の答え\n\n\n\n+3\n\n出典A\n資料A\n概要...\n\n続きを教えて\n続きの答え\nパーソナライズなしで試す\n前のプロンプトにスキップする"
@@ -189,17 +189,6 @@ extension AppVerification {
 
     @MainActor static func verifyClipboardFormatting(root: URL) async throws {
         try await verifyGoogleSelection()
-        let studio = root.appendingPathComponent("direct-studio.json")
-        let sample = """
-        {"title":"単独の対話","chunkedPrompt":{"chunks":[{"role":"user","text":"質問"},
-        {"role":"model","isThought":true,"text":"非表示"},{"role":"model","text":"回答"}]}}
-        """
-        try sample.write(to: studio, atomically: true, encoding: .utf8)
-        let direct = try await ConversationImport.prepare(.aiStudio(url: nil, file: studio, remember: false))
-        try require(direct.title == "単独の対話" && direct.url == nil && direct.aiStudioBookmark == nil &&
-                    containsInOrder(conversationText(direct.blocks), ["質問", "Google AI Studio", "回答"]) &&
-                    !conversationText(direct.blocks).contains("非表示"), "Direct Studio file needs no URL or bookmark")
-
         let state = try Self.state(root: root.appendingPathComponent("clipboard-format"))
         let writer = WriterWindow(state: state)
         let html = """
@@ -214,11 +203,46 @@ extension AppVerification {
         try require(imported, "HTML conversation import failed: " + state.status)
         let payload = try PagePayload.bodyWithImages(state.draft)
         try require(containsInOrder(conversationText(payload), ["あなた", "記録して", "Claude", "概要", "公式資料", "末尾"]) &&
-                    conversationLinks(payload) == ["https://example.org/guide"] &&
-                    payload.map { $0["type"] as? String }.contains("bulleted_list_item") &&
-                    payload.contains { $0["type"] as? String == "code" && conversationText([$0]).contains("  let y = 2") },
-                    "Browser HTML lost the visible conversation, heading, list, link, or code indentation")
+                    conversationLinks(payload).isEmpty &&
+                    payload.allSatisfy { $0["type"] as? String == "paragraph" } && conversationText(payload).contains("確認項目") &&
+                    payload.contains { conversationText([$0]).contains("  let y = 2") },
+                    "Browser HTML lost the visible conversation, heading text, list item, or code indentation")
 
+        let chatPage = """
+        コンテンツへとスキップする
+        古いチャット
+        あなたの発言：
+        状況は？
+        ChatGPT の発言：
+        **詳細**は[こちら](https://example.org/guide)
+        ![画像の説明](https://example.org/photo)
+        https://example.org/raw
+
+        |項目|結果|
+        |---|---|
+        |出力|対応済み|
+
+        結論はそのまま
+        ChatGPT の回答は必ずしも正しいとは限りません。確認してください。
+        """
+        let chat = try await ConversationImport.prepare(.fullText(chatPage))
+        let visible = conversationText(chat.blocks)
+        try require(containsInOrder(visible, ["あなた", "状況は？", "ChatGPT", "詳細はこちら", "出力　対応済み", "結論はそのまま"]) &&
+                    !["古いチャット", "画像の説明", "https", "**", "必ずしも"].contains(where: visible.contains) &&
+                    chat.blocks.allSatisfy { $0["type"] as? String == "paragraph" } && conversationLinks(chat.blocks).isEmpty,
+                    "ChatGPT full-page paste contained chrome or lost the conclusion: " + visible)
+        let copiedHTML = """
+        <nav>履歴</nav><div data-message-author-role="user">教えて</div>
+        <div data-message-author-role="assistant"><p>冒頭<button>引用元</button></p>
+        <table><tr><td>結果</td><td>合格</td></tr></table><div data-testid="citation">参照先</div>
+        <p><a href="https://example.org/">末尾</a></p></div>
+        """
+        let copied = "履歴\n教えて\n冒頭\n引用元\n結果 合格\n参照先\n末尾"
+        let page = try await ConversationImport.prepare(.fullText(copied, html: copiedHTML))
+        try require(conversationText(page.blocks) == "あなた\n教えて\nChatGPT\n冒頭\n結果　合格\n末尾",
+                    "HTML chat paste included controls or lost a table row")
+        let short = try await ConversationImport.prepare(.fullText(copied + "\nもう一つの回答", html: copiedHTML))
+        try require(conversationText(short.blocks).contains("もう一つの回答"), "Partial ChatGPT HTML truncated the paste")
         let ambiguous = try await ConversationImport.prepare(.fullText("質問: 読みやすさ\n回答: 原文の記録"))
         try require(conversationText(ambiguous.blocks).contains("質問: 読みやすさ") &&
                     !ambiguous.blocks.contains { $0["type"] as? String == "heading_2" },
@@ -226,12 +250,12 @@ extension AppVerification {
         let partial = try await ConversationImport.prepare(.fullText("根拠を読む\n\n末尾も残す",
             html: "<p><a href='https://example.org/source'>根拠を読む</a></p>"))
         try require(conversationText(partial.blocks).contains("末尾も残す") &&
-                    conversationLinks(partial.blocks) == ["https://example.org/source"],
-                    "Incomplete HTML overwrote plain text or lost a unique citation")
+                    conversationLinks(partial.blocks).isEmpty && conversationText(partial.blocks).contains("根拠を読む"),
+                    "Incomplete HTML overwrote plain text or restored links")
         let oneAnswer = try await ConversationImport.prepare(.fullText("結論\n確認する",
             html: "<h3>結論</h3><ul><li><a href='https://example.org/check'>確認する</a></li></ul>"))
-        try require(oneAnswer.blocks.map { $0["type"] as? String } == ["heading_3", "bulleted_list_item"] &&
-                    conversationText(oneAnswer.blocks) == "結論\n確認する", "Selected answer gained a speaker or lost formatting")
+        try require(oneAnswer.blocks.map { $0["type"] as? String } == ["paragraph", "paragraph"] &&
+                    conversationText(oneAnswer.blocks) == "結論\n確認する", "Selected answer gained a speaker or lost words")
 
         let googleCopy = """
         用語の意味は？
@@ -264,7 +288,16 @@ extension AppVerification {
 
         let window = writer.window!
         window.orderFrontRegardless()
-        writer.addConversation()
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        let prompt = FullTextPrompt()
+        prompt.clipboard = { clipboard }
+        func show() {
+            prompt.show(in: window) { source in
+                await writer.importConversation(source) ? nil : state.status
+            }
+        }
+        show()
         guard let sheet = window.attachedSheet, let start = sheet.contentView else {
             throw CheckFailure.failed("Could not show full-text sheet")
         }
@@ -277,26 +310,23 @@ extension AppVerification {
             }
             return nil
         }
-        func manualEntry(_ start: NSView) throws {
-            guard let other = find(NSPopUpButton.self, in: start, where: { _ in true }),
-                  other.itemTitles.contains("AI Studioファイル…"),
-                  let item = other.item(withTitle: "対話URL・テキストを入力…"), let action = item.action else {
-                throw CheckFailure.failed("Missing secondary actions")
+        func paste(_ value: String, in start: NSView) throws {
+            guard find(NSPopUpButton.self, in: start, where: { _ in true }) == nil,
+                  let button = find(NSButton.self, in: start, where: { $0.title.hasPrefix("全文貼り付け") }) else {
+                throw CheckFailure.failed("Expected two-action chooser")
             }
-            NSApp.sendAction(action, to: item.target, from: item)
+            clipboard.declareTypes([.string], owner: nil)
+            clipboard.setString(value, forType: .string)
+            button.performClick(nil)
         }
-        try manualEntry(start)
+        try paste("  ", in: start)
         guard let view = sheet.contentView, let field = find(NSTextView.self, in: view, where: { _ in true }),
               let confirm = find(NSButton.self, in: view, where: { $0.title == "プレビュー" }) else {
             throw CheckFailure.failed("Could not find full-text controls")
         }
-        field.string = "  "
-        confirm.performClick(nil)
         for _ in 0..<100 where !confirm.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
         try require(window.attachedSheet === sheet && field.string == "  " && confirm.isEnabled,
                     "A failed import discarded the pasted text or closed its sheet")
-        let clipboard = NSPasteboard.withUniqueName()
-        defer { clipboard.releaseGlobally() }
         clipboard.declareTypes([.string, .html], owner: nil)
         clipboard.setString("再試行した本文", forType: .string)
         clipboard.setString("<p><a href='https://example.org/retry'>再試行した本文</a></p>", forType: .html)
@@ -316,19 +346,15 @@ extension AppVerification {
         for _ in 0..<100 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
         let afterRetry = try PagePayload.bodyWithImages(state.draft)
         try require(window.attachedSheet == nil && writer.bodyEditor.string.contains("再試行した本文") &&
-                    conversationLinks(afterRetry).contains("https://example.org/retry"),
-                    "A corrected rich paste did not preserve its link or close the sheet")
-        writer.addConversation()
+                    conversationLinks(afterRetry).isEmpty,
+                    "A corrected rich paste restored a link or failed to close the sheet")
+        show()
         guard let reopened = window.attachedSheet else { throw CheckFailure.failed("Missing sheet") }
-        try manualEntry(reopened.contentView!)
+        try paste("https://gemini.google.com/app/abcd1234", in: reopened.contentView!)
         guard let content = reopened.contentView,
               let urlInput = find(NSTextView.self, in: content, where: { $0.isEditable }) else {
             throw CheckFailure.failed("Cannot reopen import sheet")
         }
-        let privateLink = "https://gemini.google.com/app/abcd1234"
-        clipboard.declareTypes([.string], owner: nil)
-        clipboard.setString(privateLink, forType: .string)
-        try require(urlInput.readSelection(from: clipboard, type: .string), "No URL paste")
         guard let next = find(NSButton.self, in: content, where: { $0.title == "本文を貼り付ける" }) else {
             throw CheckFailure.failed("Private URL was not recognized")
         }
@@ -336,7 +362,7 @@ extension AppVerification {
         try require(urlInput.string.isEmpty, "URL was treated as the conversation text")
         window.endSheet(reopened, returnCode: .cancel)
         window.orderOut(nil)
-        print("PASS: clipboard HTML, formatted Notion body, partial HTML fallback, ordinary prose, and sheet retry")
+        print("PASS: clipboard HTML, text-only Notion body, partial HTML fallback, ordinary prose, and sheet retry")
     }
 
     @MainActor static func verifyArticleTagAndSendButton(root: URL) async throws {
@@ -393,14 +419,13 @@ extension AppVerification {
         let payload = try conversationJSON(OfflineProtocol.pagePayload ?? Data())
         let children = payload["children"] as? [[String: Any]] ?? []
         try require(state.draft.isEmpty && conversationText(children).contains(" — ") &&
-                    !conversationLinks(children).isEmpty, "Live widget data or source links were lost on send")
-        print("PASS: live ChatGPT share rendered card text, title, AI tag, source URL and clickable citations in mock Notion request")
+                    conversationLinks(children).isEmpty, "Live widget data lost or links retained on send")
+        print("PASS: live ChatGPT share rendered card text, title, AI tag, source URL without clickable citations in mock Notion request")
     }
 
     @MainActor static func verifyConversationSamples(_ args: [String], root: URL) async throws {
-        guard (5...6).contains(args.count), let share = URL(string: args[0]), let personal = URL(string: args[1]),
-              let aiStudio = URL(string: args[2]) else {
-            throw CheckFailure.failed("Supply a shared URL, private URL, AI Studio URL, AI Studio file and full-page text")
+        guard (3...4).contains(args.count), let share = URL(string: args[0]), let personal = URL(string: args[1]) else {
+            throw CheckFailure.failed("Supply a shared URL, private URL and full-page text")
         }
         OfflineProtocol.conversationSchema = true
         defer { OfflineProtocol.conversationSchema = false }
@@ -445,55 +470,23 @@ extension AppVerification {
             print("PASS: app session could not read the private URL; the draft survived and fallback was offered")
         }
 
-        let (aiState, aiWriter) = try await context("live-ai-studio")
-        let file = URL(fileURLWithPath: args[3])
-        let aiImported = await aiWriter.importConversation(.aiStudio(url: aiStudio, file: file, remember: true))
-        try require(aiImported, "AI Studio file import: " + aiState.status)
-        let aiBlocks = try outgoing(aiState, expectedURL: aiStudio)
-        let aiSpeakers = aiBlocks.filter { $0["type"] as? String == "heading_2" }.map { conversationText([$0]) }
-            .filter { ["あなた", "Google AI Studio"].contains($0) }
-        try require(aiSpeakers == ["あなた", "Google AI Studio", "あなた", "Google AI Studio"] &&
-                    containsInOrder(aiWriter.bodyEditor.string, ["あなた", "Google AI Studio", "あなた", "Google AI Studio"]),
-                    "AI Studio failed to preserve the two exchanges")
-        let source = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
-        let chunked = source?["chunkedPrompt"] as? [String: Any]
-        let chunks = chunked?["chunks"] as? [[String: Any]] ?? []
-        let thoughts = chunks.filter { $0["isThought"] as? Bool == true }.compactMap { $0["text"] as? String }
-        let edited = conversationText(aiBlocks)
-        try require(!thoughts.isEmpty && thoughts.allSatisfy { text in
-            let prefix = String(text.split(separator: "\n").first?.prefix(50) ?? "")
-            return prefix.isEmpty || !edited.contains(prefix)
-        }, "AI Studio included a thought chunk")
-
-        if case .aiStudio(let promptID) = try ConversationLink(aiStudio) {
-            let reloaded = try Self.state(root: aiState.store.root)
-            try require(reloaded.aiStudioFileCount == 1 && reloaded.aiStudioFile(for: promptID)?.path == file.path,
-                        "AI Studio file link was not restored")
-            try reloaded.disconnectAIStudioFiles()
-            try require(reloaded.aiStudioFile(for: promptID) == nil && FileManager.default.fileExists(atPath: file.path),
-                        "Disconnect deleted the original or kept the file connection")
-        } else {
-            throw CheckFailure.failed("AI Studio file pairing used an unsupported URL")
-        }
-        print("PASS: specified AI Studio file through preview and outgoing data; two exchanges; thoughts excluded; link restored and disconnected")
-
         let (searchState, searchWriter) = try await context("live-search-copy")
-        let text = try String(contentsOfFile: args[4], encoding: .utf8)
+        let text = try String(contentsOfFile: args[2], encoding: .utf8)
         let searchImported = await searchWriter.importConversation(.fullText(text))
         try require(searchImported, "Google Search full-page text import: " + searchState.status)
         let searchBlocks = try outgoing(searchState, expectedURL: nil)
         let searchText = conversationText(searchBlocks)
         let preview = searchWriter.bodyEditor.string
         let sourceCards = searchBlocks.filter { $0["type"] as? String == "bulleted_list_item" && conversationText([$0]).contains(" — ") }
-        let speakers = searchBlocks.filter { $0["type"] as? String == "heading_2" }.map { conversationText([$0]) }
+        let speakers = searchBlocks.filter { $0["type"] as? String == "paragraph" }.map { conversationText([$0]) }
             .filter { ["あなた", "AI"].contains($0) }
         try require(speakers == ["あなた", "AI", "あなた", "AI"] && sourceCards.isEmpty &&
                     !searchText.contains("（出典") && !preview.contains("（出典") &&
                     containsInOrder(preview, ["あなた", "AI", "あなた", "AI"]) &&
                     !searchText.contains("メイン コンテンツにスキップ") && !searchText.contains("AI モードの回答が作成されました"),
                     "Google Search copy lost turns or retained controls or source cards")
-        if args.count == 6 {
-            let approved = try String(contentsOfFile: args[5], encoding: .utf8)
+        if args.count == 4 {
+            let approved = try String(contentsOfFile: args[3], encoding: .utf8)
             let prototypeText = conversationText(try MarkdownBody.blocks(approved))
             func words(_ value: String) -> [Substring] { value.split(whereSeparator: \.isWhitespace) }
             try require(words(conversationText(Array(searchBlocks.dropFirst()))) == words(prototypeText),
