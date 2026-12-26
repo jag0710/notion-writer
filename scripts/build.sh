@@ -4,8 +4,8 @@ cd "$(dirname "$0")/.."
 BUNDLE_ID="io.github.jag0710.notion-writer"
 APP_NAME="Notion Writer"
 DISPLAY_NAME="$APP_NAME"
-VERSION="1.4.3"
-BUNDLE_VERSION="20"
+VERSION="1.5.0"
+BUNDLE_VERSION="25"
 if [[ $# -eq 1 && "$1" == --trial ]]; then
     BUNDLE_ID="$BUNDLE_ID.trial"
     APP_NAME="Notion Writer Trial"
@@ -14,7 +14,6 @@ elif [[ $# -eq 1 && "$1" == --tabs-trial ]]; then
     BUNDLE_ID="$BUNDLE_ID.trial.tabs"
     APP_NAME="Notion Writer Tabs Trial"
     DISPLAY_NAME="Notion Writer タブ試験版"
-    BUNDLE_VERSION="24"
 elif [[ $# -ne 0 ]]; then
     printf 'Usage: %s [--trial|--tabs-trial]\n' "$0" >&2
     exit 2

@@ -29,10 +29,19 @@ enum FullTextFormatting {
                 guard let range = remaining.range(of: content) else { return nil }
                 remaining = remaining[range.upperBound...]
             }
-            turns.append(.init(speaker: role, markdown: body))
+            // Validate with the original words before dropping inline anchors.
+            removeLinks(in: node)
+            let cleaned = messageText(node).trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: #"\n[ \t\n]*\n"#, with: "\n\n", options: .regularExpression)
+            turns.append(.init(speaker: role, markdown: cleaned))
         }
         guard turns.first?.speaker == "user", turns.contains(where: { $0.speaker == "assistant" }) else { return nil }
         return Transcript(turns: turns)
+    }
+
+    static func removeLinks(in root: XMLElement) {
+        let links = try? root.nodes(forXPath: ".//a[@href] | .//*[@role='link']")
+        for link in (links ?? []).reversed() { link.detach() }
     }
 
     private static func messageText(_ node: XMLNode, depth: Int = 0) -> String {
@@ -60,25 +69,49 @@ enum FullTextFormatting {
     static func blocks(from html: String, base: URL?, transcript: Transcript, plain: [[String: Any]]) -> [[String: Any]] {
         guard let document = WebDocument(html: html, base: base),
               let body = document.root.firstElement(where: { $0.name == "body" }) else { return plain }
-        let rich = WebClip.parts(in: body, base: base).compactMap { part -> [String: Any]? in
-            switch part {
-            case .block(let block):
+        func readBlocks() -> [[String: Any]] {
+            WebClip.parts(in: body, base: base).compactMap { part -> [String: Any]? in
+                guard case .block(let block) = part else { return nil }
                 return block
-            case .image:
-                return nil
             }
         }
-        let aligned = speakerHeadings(in: rich, transcript: transcript)
+        let aligned = speakerHeadings(in: readBlocks(), transcript: transcript)
         let plainText = visibleText(plain)
         if !plainText.isEmpty, visibleText(aligned) == plainText, keepsStructure(of: plain, in: aligned) {
-            return aligned
+            removeLinks(in: body)
+            return speakerHeadings(in: readBlocks(), transcript: transcript)
         }
-        return plain
+        // Partial HTML must never replace the plain paste. Only remove labels
+        // which have a unique, unambiguous position in the visible text.
+        let labels = (try? body.nodes(forXPath: ".//a[@href] | .//*[@role='link']")) ?? []
+        guard !labels.isEmpty, labels.count <= 256 else { return plain }
+        let values = plain.map { unlinkedText(in: $0) }
+        let full = values.joined(separator: "\n")
+        let unique = Set(labels.compactMap { $0.stringValue?.webText }).filter { label in
+            guard let range = full.range(of: label), full[range.upperBound...].range(of: label) == nil else { return false }
+            return aligned.contains { text(in: $0) == label }
+        }
+        guard !unique.isEmpty else { return plain }
+        return zip(plain, values).map { block, value in
+            guard block["type"] as? String != "speaker", unique.contains(value) else { return block }
+            return WebClip.block("paragraph", runs: [])
+        }
     }
 
     private static func runs(in block: [String: Any]) -> [[String: Any]] {
         guard let kind = block["type"] as? String, let content = block[kind] as? [String: Any] else { return [] }
         return content["rich_text"] as? [[String: Any]] ?? []
+    }
+
+    static func unlinkedText(in block: [String: Any]) -> String {
+        unlinkedText(runs(in: block))
+    }
+
+    static func unlinkedText(_ runs: [[String: Any]]) -> String {
+        runs.compactMap { run -> String? in
+            guard let text = run["text"] as? [String: Any], text["link"] == nil else { return nil }
+            return text["content"] as? String
+        }.joined()
     }
 
     static func text(in block: [String: Any]) -> String {

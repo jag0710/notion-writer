@@ -63,7 +63,7 @@ extension AppVerification {
         let reopenedWriter = WriterWindow(state: reopened)
         reopenedWriter.toggleBody()
         try require(speakersUseParagraphSpacing(reopenedWriter.bodyEditor), "Reopening the draft lost the transcript layout")
-        let order = ["既存メモ", "元の項目", "あなた", "質問の本文", "ChatGPT", "元の見出し", "一番目", "二番目"]
+        let order = ["既存メモ", "元の項目", "あなた", "質問の本文", "ChatGPT", "元の見出し", "一番目"]
         try require(containsInOrder(current, order), "Preview order or Markdown structure was lost")
         try require(!current.contains("画像の説明") && current.contains("投票の質問") && current.contains("選択肢A") &&
                     !current.contains("INTERNAL_ONLY") && !current.contains("\u{E200}") && !current.contains("{\""),
@@ -95,8 +95,8 @@ extension AppVerification {
                     properties?["url"]?["url"] as? String == shared.absoluteString &&
                     properties?["other"]?["url"] as? String == "https://example.com/other" &&
                     (properties?["notes"]?["multi_select"] as? [[String: String]])?.compactMap { $0["id"] } == ["memo", "ai"] &&
-                    links.isEmpty && document.contains("根拠"),
-                    "Notion request lost the bookmark-free URL, paragraph breaks, link labels, or ordered content")
+                    links.isEmpty && !document.contains("根拠") && !document.contains("二番目"),
+                    "Notion request lost the bookmark-free URL, paragraph breaks, or ordered content, or retained link labels")
         let privateURL = URL(string: "https://chatgpt.com/c/" + id)!
         let aiURL = URL(string: "https://aistudio.google.com/prompts/abcdef12345")!
         let privateBrowser = await writer.importConversation(.fullText("You said: 質問\nChatGPT said: 回答", sourceURL: privateURL))
@@ -141,7 +141,7 @@ extension AppVerification {
         風のしくみ
         風について
         見出し
-        資料を読む
+        資料の一覧 詳細
         画像タイトル
         +3
         参照先
@@ -158,7 +158,7 @@ extension AppVerification {
         <nav>PRO</nav><div data-dvz-sf="aim">
         <div data-rfsp="1">風のしくみ</div>
         <div data-container-id="main-col"><p>風について</p><div role="heading">見出し</div>
-        <ol><li><strong>資料</strong>を<a href="https://example.org/read">読む</a></li></ol>
+        <ol><li><strong>資料</strong>の一覧 <a href="https://example.org/read">詳細</a></li></ol>
         <img alt="画像タイトル"><button>参照先 +3</button>
         <a aria-label="参照先" href="https://example.org/source"></a></div>
         <div data-container-id="rhs-col"><a href="https://example.org/source">参照先</a>重複する抜粋...</div></div>
@@ -171,8 +171,8 @@ extension AppVerification {
         let visible = conversationText(result.blocks)
         try require(result.title == "風のしくみ" && result.summary.contains("3往復") &&
                     containsInOrder(visible, ["あなた", "風のしくみ", "Google AI モード", "風について", "見出し",
-                                              "資料を読む", "例を挙げて", "海風", "例を挙げて", "陸風"]) &&
-                    !["出典", "参照先", "画像タイトル", "PRO", "+3", "抜粋", "パーソナライズ", "スキップ"].contains(where: visible.contains) &&
+                                              "資料の一覧", "例を挙げて", "海風", "例を挙げて", "陸風"]) &&
+                    !["詳細", "出典", "参照先", "画像タイトル", "PRO", "+3", "抜粋", "パーソナライズ", "スキップ"].contains(where: visible.contains) &&
                     conversationLinks(result.blocks).isEmpty &&
                     result.blocks.allSatisfy { $0["type"] as? String == "paragraph" },
                     "Search paste lost repeated questions or list text, or included browser chrome")
@@ -202,7 +202,7 @@ extension AppVerification {
         let imported = await writer.importConversation(.fullText(text, html: html, base: origin))
         try require(imported, "HTML conversation import failed: " + state.status)
         let payload = try PagePayload.bodyWithImages(state.draft)
-        try require(containsInOrder(conversationText(payload), ["あなた", "記録して", "Claude", "概要", "公式資料", "末尾"]) &&
+        try require(containsInOrder(conversationText(payload), ["あなた", "記録して", "Claude", "概要", "末尾"]) && !conversationText(payload).contains("公式資料") &&
                     conversationLinks(payload).isEmpty &&
                     payload.allSatisfy { $0["type"] as? String == "paragraph" } && conversationText(payload).contains("確認項目") &&
                     payload.contains { conversationText([$0]).contains("  let y = 2") },
@@ -227,17 +227,17 @@ extension AppVerification {
         """
         let chat = try await ConversationImport.prepare(.fullText(chatPage))
         let visible = conversationText(chat.blocks)
-        try require(containsInOrder(visible, ["あなた", "状況は？", "ChatGPT", "詳細はこちら", "出力　対応済み", "結論はそのまま"]) &&
-                    !["古いチャット", "画像の説明", "https", "**", "必ずしも"].contains(where: visible.contains) &&
+        try require(containsInOrder(visible, ["あなた", "状況は？", "ChatGPT", "詳細は", "出力　対応済み", "結論はそのまま"]) &&
+                    !["こちら", "古いチャット", "画像の説明", "https", "**", "必ずしも"].contains(where: visible.contains) &&
                     chat.blocks.allSatisfy { $0["type"] as? String == "paragraph" } && conversationLinks(chat.blocks).isEmpty,
                     "ChatGPT full-page paste contained chrome or lost the conclusion: " + visible)
         let copiedHTML = """
         <nav>履歴</nav><div data-message-author-role="user">教えて</div>
         <div data-message-author-role="assistant"><p>冒頭<button>引用元</button></p>
         <table><tr><td>結果</td><td>合格</td></tr></table><div data-testid="citation">参照先</div>
-        <p><a href="https://example.org/">末尾</a></p></div>
+        <p><a href="https://example.org/">別ページ</a>末尾</p></div>
         """
-        let copied = "履歴\n教えて\n冒頭\n引用元\n結果 合格\n参照先\n末尾"
+        let copied = "履歴\n教えて\n冒頭\n引用元\n結果 合格\n参照先\n別ページ末尾"
         let page = try await ConversationImport.prepare(.fullText(copied, html: copiedHTML))
         try require(conversationText(page.blocks) == "あなた\n教えて\nChatGPT\n冒頭\n結果　合格\n末尾",
                     "HTML chat paste included controls or lost a table row")
@@ -250,13 +250,22 @@ extension AppVerification {
         let partial = try await ConversationImport.prepare(.fullText("根拠を読む\n\n末尾も残す",
             html: "<p><a href='https://example.org/source'>根拠を読む</a></p>"))
         try require(conversationText(partial.blocks).contains("末尾も残す") &&
-                    conversationLinks(partial.blocks).isEmpty && conversationText(partial.blocks).contains("根拠を読む"),
+                    conversationLinks(partial.blocks).isEmpty && !conversationText(partial.blocks).contains("根拠を読む"),
                     "Incomplete HTML overwrote plain text or restored links")
         let oneAnswer = try await ConversationImport.prepare(.fullText("結論\n確認する",
             html: "<h3>結論</h3><ul><li><a href='https://example.org/check'>確認する</a></li></ul>"))
-        try require(oneAnswer.blocks.map { $0["type"] as? String } == ["paragraph", "paragraph"] &&
-                    conversationText(oneAnswer.blocks) == "結論\n確認する", "Selected answer gained a speaker or lost words")
+        try require(oneAnswer.blocks.map { $0["type"] as? String } == ["paragraph"] &&
+                    conversationText(oneAnswer.blocks) == "結論", "Selected answer gained a speaker or lost words")
 
+        let table = try await ConversationImport.prepare(.fullText("""
+        |項目|状態|
+        |---|---|
+        |[別ページ](https://example.org)|公開中|
+        """))
+        try require(!conversationText(table.blocks).contains("別ページ") && conversationText(table.blocks).contains("公開中"),
+                    "A linked table cell was retained or an adjacent cell disappeared")
+        let repeated = try await ConversationImport.prepare(.fullText("概要と概要", html: "<p>概要と<a href='/page'>概要</a></p>"))
+        try require(conversationText(repeated.blocks) == "概要と", "Link removal also removed identical ordinary words")
         let googleCopy = """
         用語の意味は？
 
@@ -328,8 +337,8 @@ extension AppVerification {
         try require(window.attachedSheet === sheet && field.string == "  " && confirm.isEnabled,
                     "A failed import discarded the pasted text or closed its sheet")
         clipboard.declareTypes([.string, .html], owner: nil)
-        clipboard.setString("再試行した本文", forType: .string)
-        clipboard.setString("<p><a href='https://example.org/retry'>再試行した本文</a></p>", forType: .html)
+        clipboard.setString("再試行した本文と参照先", forType: .string)
+        clipboard.setString("<p>再試行した本文<a href='https://example.org/retry'>と参照先</a></p>", forType: .html)
         field.selectAll(nil)
         try require(field.readSelection(from: clipboard, type: .string), "Failed to paste from the test clipboard")
         for _ in 0..<200 where !confirm.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
@@ -339,14 +348,14 @@ extension AppVerification {
             throw CheckFailure.failed("No way to review the original paste")
         }
         back.performClick(nil)
-        try require(field.string == "再試行した本文" && field.isEditable, "Original paste was lost on back")
+        try require(field.string == "再試行した本文と参照先" && field.isEditable, "Original paste was lost on back")
         confirm.performClick(nil)
         for _ in 0..<200 where !confirm.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
         confirm.performClick(nil)
         for _ in 0..<100 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
         let afterRetry = try PagePayload.bodyWithImages(state.draft)
         try require(window.attachedSheet == nil && writer.bodyEditor.string.contains("再試行した本文") &&
-                    conversationLinks(afterRetry).isEmpty,
+                    !writer.bodyEditor.string.contains("と参照先") && conversationLinks(afterRetry).isEmpty,
                     "A corrected rich paste restored a link or failed to close the sheet")
         show()
         guard let reopened = window.attachedSheet else { throw CheckFailure.failed("Missing sheet") }

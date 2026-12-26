@@ -85,11 +85,11 @@ enum ConversationImport {
                     guard let data = row["table_row"] as? [String: Any],
                           let cells = data["cells"] as? [[[String: Any]]] else { return nil }
                     return cells.map { runs in
-                        runs.compactMap { ($0["text"] as? [String: Any])?["content"] as? String }.joined()
+                        FullTextFormatting.unlinkedText(runs)
                     }.joined(separator: "　")
                 }.joined(separator: "\n")
             } else {
-                raw = FullTextFormatting.text(in: block)
+                raw = FullTextFormatting.unlinkedText(in: block)
             }
             if block["type"] as? String == "speaker" {
                 pendingSpeaker = raw

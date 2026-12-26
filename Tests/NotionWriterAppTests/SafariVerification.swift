@@ -34,7 +34,7 @@ extension AppVerification {
         let raw = try await read(gemini, html: fixture)
         let capture = try SafariConversation.parse(raw)
         try require(capture.transcript.turns.map(\.speaker) == ["user", "gemini", "user", "gemini"] &&
-                    capture.text.contains("リンク") && !capture.text.contains("https://example.org/") && capture.summary.contains("最後の答え") &&
+                    !capture.text.contains("リンク") && !capture.text.contains("https://example.org/") && capture.summary.contains("最後の答え") &&
                     !capture.text.contains("除外"), "Gemini ordering, links, hidden text or preview")
         let chat = try await read("https://chatgpt.com/c/aaaaaaa1-0000-4000-8000-000000000001", html: """
         <aside>履歴</aside>
@@ -60,7 +60,7 @@ extension AppVerification {
         進捗を教えて
         ChatGPT
         開発状況
-        概要はこちらです。
+        概要はです。
         最新リリース　v1.0　本日公開
         スター　12,300
         対応状況
@@ -124,6 +124,11 @@ extension AppVerification {
             if let button = view as? NSButton, button.title == title { return button }
             return view.subviews.compactMap { action(title, in: $0) }.first
         }
+        func hasSupportLabel(_ view: NSView) -> Bool {
+            if let label = view as? NSTextField, label.stringValue == "正式対応：Gemini・Google AI Studio・ChatGPT" { return true }
+            return view.subviews.contains(where: hasSupportLabel)
+        }
+        try require(hasSupportLabel(sheet.contentView!), "Missing supported AI services")
         try require(reads == 0 && pastes == 0 && sheet.frame.height < 250, "Opening the compact chooser read Safari")
         action("選択中のタブを取得", in: sheet.contentView!)?.performClick(nil)
         try require(reads == 1 && state.draft.isEmpty, "Safari was not explicitly read once or wrote to the draft")

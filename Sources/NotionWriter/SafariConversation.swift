@@ -160,7 +160,7 @@ struct SafariConversation {
       const selector = gemini ? 'user-query,model-response' :
         studio ? 'ms-chat-turn,ms-prompt-turn,[data-turn-role]' :
         '[data-message-author-role="user"],[data-message-author-role="assistant"]';
-      const omit = 'script,style,button,nav,aside,iframe,canvas,img,picture,video,audio,[role="img"],[data-testid*="citation"],[data-testid="sources"],[data-testid="web-search-source"],.citation,.source-pill,textarea,form,input,svg,[hidden],[aria-hidden="true"],[role="button"],[contenteditable="true"],model-thoughts,ms-thought-chunk,ms-thoughts,ms-thoughts-container,ms-thought-block,ms-thinking-chunk,[role="toolbar"],thinking-panel,.thinking-panel,.thoughts,.thought-chunk,[data-is-thought="true"],.cdk-visually-hidden,.sr-only';
+      const omit = 'a[href],[role="link"],script,style,button,nav,aside,iframe,canvas,img,picture,video,audio,[role="img"],[data-testid*="citation"],[data-testid="sources"],[data-testid="web-search-source"],.citation,.source-pill,textarea,form,input,svg,[hidden],[aria-hidden="true"],[role="button"],[contenteditable="true"],model-thoughts,ms-thought-chunk,ms-thoughts,ms-thoughts-container,ms-thought-block,ms-thinking-chunk,[role="toolbar"],thinking-panel,.thinking-panel,.thoughts,.thought-chunk,[data-is-thought="true"],.cdk-visually-hidden,.sr-only';
       function shown(el) {
         if (el.closest(omit)) return false;
         for (let p = el; p; p = p.parentElement) {
@@ -227,9 +227,15 @@ struct SafariConversation {
           // Gemini wraps the prompt in an expandable control; its text is deliberately
           // separate from the edit/copy buttons and may be hidden from accessibility.
           const query = turn.querySelector('.query-text') || body || turn;
+          function readQuery(el) {
+            const copy = el.cloneNode(true);
+            copy.querySelectorAll('a[href],[role="link"],button,script,style').forEach(child => child.remove());
+            copy.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
+            return copy.textContent;
+          }
           const lines = Array.from(query.querySelectorAll('.query-text-line'));
-          text = clean(lines.length ? lines.map(line => line.innerText || line.textContent).join('\n')
-            : (query.innerText || query.textContent || text));
+          text = clean(lines.length ? lines.map(readQuery).join('\n')
+            : readQuery(query));
           text = text.replace(/^(あなたのプロンプト|あなたの発言|You said)[:：]?\s*\n+/i,'');
         }
         if (studio && /^(?:model|user|モデル|ユーザー)\s*(?:\d{1,2}:\d{2}(?:\s*[ap]m)?)?$/i.test(text)) continue;

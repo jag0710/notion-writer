@@ -87,7 +87,7 @@ import NotionWriterCore
         panel.contentMinSize = .zero
         panel.contentView = launcher
         setBusy(false)
-        message("Safari  ·  Gemini・Google AI Studio・ChatGPT")
+        message("正式対応：Gemini・Google AI Studio・ChatGPT")
         panel.makeFirstResponder(primary)
     }
 

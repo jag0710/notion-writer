@@ -44,7 +44,13 @@ enum GoogleAIMode {
             blocks.append(Transcript.speaker("あなた"))
             blocks.append(WebClip.block("paragraph", runs: WebClip.textRuns(question, link: nil)))
             blocks.append(Transcript.speaker("Google AI モード"))
-            blocks += answer
+            // Match the original copy first. Removing an inline link earlier
+            // would split the phrase used to verify the pasted HTML.
+            FullTextFormatting.removeLinks(in: column)
+            blocks += WebClip.parts(in: column, base: nil).compactMap { part -> [String: Any]? in
+                guard case .block(let block) = part else { return nil }
+                return block
+            }
         }
         let displayed = questions.count <= 3 ? questions : [questions[0], "…", questions[questions.count - 1]]
         let summary = displayed.map { $0.count > 24 ? String($0.prefix(24)) + "…" : $0 }.joined(separator: "  /  ")
