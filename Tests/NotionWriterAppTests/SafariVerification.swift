@@ -76,9 +76,10 @@ extension AppVerification {
         guard let sheet = window.attachedSheet else { throw CheckFailure.failed("Missing Safari sheet") }
         try require(state.draft.isEmpty, "Preview wrote to draft before confirmation")
         func confirm(_ view: NSView) -> NSButton? {
-            if let button = view as? NSButton, button.title == "取り込む" { return button }
+            if let button = view as? NSButton, button.title == "本文に追加" { return button }
             return view.subviews.compactMap(confirm).first
         }
+        for _ in 0..<200 where confirm(sheet.contentView!) == nil { try await Task.sleep(for: .milliseconds(10)) }
         confirm(sheet.contentView!)?.performClick(nil)
         for _ in 0..<200 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
         try require(state.draft.urls["url"] == gemini && state.draft.body.contains("Gemini") &&

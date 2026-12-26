@@ -14,7 +14,7 @@ elif [[ $# -eq 1 && "$1" == --tabs-trial ]]; then
     BUNDLE_ID="$BUNDLE_ID.trial.tabs"
     APP_NAME="Notion Writer Tabs Trial"
     DISPLAY_NAME="Notion Writer タブ試験版"
-    BUNDLE_VERSION="21"
+    BUNDLE_VERSION="22"
 elif [[ $# -ne 0 ]]; then
     printf 'Usage: %s [--trial|--tabs-trial]\n' "$0" >&2
     exit 2

@@ -153,10 +153,8 @@ final class WriterPanel: NSPanel {
     private let articleButton = QuietButton(title: "記事を取り込む", target: nil, action: nil)
     private let videoButton = QuietButton(title: "動画を取り込む", target: nil, action: nil)
     private let conversationButton = QuietButton(title: "対話を取り込む", target: nil, action: nil)
-    private let fullTextButton = QuietButton(title: "全文を取り込む", target: nil, action: nil)
     private lazy var articlePrompt = ImportURLPrompt(title: "記事を取り込む", instruction: "公開記事のURLを入力してください。", fieldLabel: "記事のURL")
     private lazy var videoPrompt = ImportURLPrompt(title: "動画を取り込む", instruction: "YouTubeの動画URLを入力してください。", fieldLabel: "動画のURL")
-    private lazy var conversationPrompt = ImportURLPrompt(title: "対話を取り込む", instruction: "SafariでGemini・Google AI Studio・ChatGPTの対話を開き、「Safariから取得」を押してください。URLからの取り込みもできます。", fieldLabel: "対話のURL", allowsSafari: true)
     private lazy var fullTextPrompt = FullTextPrompt()
     let imageCount = label("", size: 11, color: .secondaryLabelColor)
     private let imageSizeWarning = label("5MB以上の画像が含まれています", size: 11,
@@ -248,8 +246,7 @@ final class WriterPanel: NSPanel {
         let actions = scaledStack(stack(.horizontal, spacing: 16))
         for (button, action) in [(bodyButton, #selector(toggleBody)), (imageButton, #selector(addImages)),
                                  (articleButton, #selector(addArticle)), (videoButton, #selector(addVideo)),
-                                 (conversationButton, #selector(addConversation)),
-                                 (fullTextButton, #selector(addFullText))] {
+                                 (conversationButton, #selector(addConversation))] {
             button.target = self
             button.action = action
             button.imagePosition = .imageLeading
@@ -373,7 +370,6 @@ final class WriterPanel: NSPanel {
         articleButton.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)?.withSymbolConfiguration(actionSymbol)
         videoButton.image = NSImage(systemSymbolName: "play.rectangle", accessibilityDescription: nil)?.withSymbolConfiguration(actionSymbol)
         conversationButton.image = NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: nil)?.withSymbolConfiguration(actionSymbol)
-        fullTextButton.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)?.withSymbolConfiguration(actionSymbol)
         tabsButton.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)?
             .withSymbolConfiguration(actionSymbol)
         tabsButton.font = state.display.scaledFont(size: 11)
@@ -606,7 +602,6 @@ final class WriterPanel: NSPanel {
             articleButton.font = bodyButton.font
             videoButton.font = bodyButton.font
             conversationButton.font = bodyButton.font
-            fullTextButton.font = bodyButton.font
             renderedDisplay = state.display
             fitContent()
             if needsPosition && state.display.fixedPosition && window?.isVisible == true { positionAtFixedLocation() }
@@ -636,7 +631,6 @@ final class WriterPanel: NSPanel {
         articleButton.isEnabled = bodyEditor.isEditable
         videoButton.isEnabled = titleEditor.isEditable && !state.importingImages
         conversationButton.isEnabled = bodyEditor.isEditable
-        fullTextButton.isEnabled = bodyEditor.isEditable
     }
 
     private func updateFooterActions() {
@@ -836,82 +830,12 @@ final class WriterPanel: NSPanel {
         guard let window, window.attachedSheet == nil, bodyEditor.isEditable,
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
         propertyPickers.forEach { $0.collapse() }
-        conversationPrompt.show(in: window, safari: { [weak self] in self?.showFullText(readSafari: true) }) { [weak self] url in self?.openConversation(url) }
-    }
-
-    @objc func addFullText() {
-        guard window?.attachedSheet == nil else { return }
-        showFullText()
-    }
-
-    private func showFullText(for sourceURL: URL? = nil, allowAIStudioFile: Bool = false, readSafari: Bool = false) {
-        guard let window, bodyEditor.isEditable,
-              (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
-        propertyPickers.forEach { $0.collapse() }
-        let chooseFile: (() -> Void)?
-        if allowAIStudioFile, let sourceURL {
-            chooseFile = { [weak self] in self?.chooseAIStudioFile(for: sourceURL) }
-        } else {
-            chooseFile = nil
-        }
         let revision = state.draftRevision
-        fullTextPrompt.show(in: window, url: sourceURL, chooseFile: chooseFile, readSafari: readSafari) { [weak self] source in
+        fullTextPrompt.show(in: window, savedFile: { [weak self] id in self?.state.aiStudioFile(for: id) }) { [weak self] source in
             guard let self else { return "入力画面を開き直してください。" }
             guard state.draftRevision == revision else { return "下書きが変わりました。元のタブを確認してください。" }
             let inserted = await importConversation(source)
             return inserted ? nil : state.status
-        }
-    }
-
-    private func openConversation(_ url: URL) {
-        switch try? ConversationLink(url) {
-        case .chatGPTShared:
-            startConversation(.url(url), fallbackURL: url)
-        case .aiStudio(let id):
-            if let file = state.aiStudioFile(for: id) {
-                startConversation(.aiStudio(url: url, file: file, remember: false), fallbackURL: url)
-            } else {
-                showFullText(for: url, allowAIStudioFile: true)
-            }
-        case .gemini, .chatGPTPrivate, nil:
-            showFullText(for: url)
-        }
-    }
-
-    private func chooseAIStudioFile(for url: URL) {
-        guard let window else { return }
-        let panel = NSOpenPanel()
-        panel.title = "Google AI Studioの対話ファイル"
-        panel.prompt = "読み込む"
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.beginSheetModal(for: window) { [weak self] result in
-            if result == .OK, let file = panel.url {
-                self?.startConversation(.aiStudio(url: url, file: file, remember: true), fallbackURL: url)
-            } else {
-                self?.showFullText(for: url, allowAIStudioFile: true)
-            }
-        }
-    }
-
-    private func startConversation(_ source: ConversationImport.Source, fallbackURL: URL) {
-        scheduleForDraft { [self] in
-            guard !(await importConversation(source)), let window, window.isVisible,
-                  window.attachedSheet == nil, !state.importingImages else { return }
-            let alert = NSAlert()
-            alert.messageText = "対話を取り込めませんでした"
-            alert.informativeText = state.status
-            alert.addButton(withTitle: "全文を取り込む")
-            alert.addButton(withTitle: "閉じる")
-            alert.beginSheetModal(for: window) { [weak self] result in
-                if result == .alertFirstButtonReturn {
-                    if case .aiStudio = try? ConversationLink(fallbackURL) {
-                        self?.showFullText(for: fallbackURL, allowAIStudioFile: true)
-                    } else {
-                        self?.showFullText(for: fallbackURL)
-                    }
-                }
-            }
         }
     }
 

@@ -4,11 +4,11 @@ import NotionWriterCore
 enum ChatShare {
     private static let payloadMarker = "window.__reactRouterContext.streamController.enqueue("
     private static let maximumBytes = 10 * 1024 * 1024
-    private static let unreadable = WriterError.validation("ChatGPTのページから対話を読み取れませんでした。ブラウザで開き、内容をコピーして「全文を取り込む」に貼り付けてください。")
+    private static let unreadable = WriterError.validation("ChatGPTのページから対話を読み取れませんでした。ブラウザで開き、内容をコピーして「対話を取り込む」の貼り付け欄に貼り付けてください。")
 
     static func load(_ link: ConversationLink) async throws -> Transcript {
         guard case .chatGPTShared(let id) = link else {
-            throw WriterError.validation("非公開の対話はブラウザで開き、コピーした内容を「全文を取り込む」に貼り付けてください。")
+            throw WriterError.validation("非公開の対話はブラウザで開き、コピーした内容を「対話を取り込む」の貼り付け欄に貼り付けてください。")
         }
         let url = URL(string: "https://chatgpt.com/share/" + id)!
         let config = URLSessionConfiguration.ephemeral
@@ -32,7 +32,7 @@ enum ChatShare {
             var data = Data()
             for try await byte in bytes {
                 guard data.count < maximumBytes else {
-                    throw WriterError.validation("共有ページが大きすぎます。内容を分けて「全文を取り込む」に貼り付けてください。")
+                    throw WriterError.validation("共有ページが大きすぎます。内容を分けて「対話を取り込む」の貼り付け欄に貼り付けてください。")
                 }
                 data.append(byte)
             }
@@ -41,7 +41,7 @@ enum ChatShare {
         } catch {
             if Task.isCancelled { throw CancellationError() }
             if let error = error as? WriterError { throw error }
-            throw WriterError.validation("ChatGPTの共有ページに接続できませんでした。共有URLをブラウザで確認するか、「全文を取り込む」を使ってください。")
+            throw WriterError.validation("ChatGPTの共有ページに接続できませんでした。共有URLをブラウザで確認するか、「対話を取り込む」の貼り付け欄を使ってください。")
         }
     }
 

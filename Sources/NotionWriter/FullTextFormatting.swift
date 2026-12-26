@@ -28,7 +28,7 @@ enum FullTextFormatting {
         return content["rich_text"] as? [[String: Any]] ?? []
     }
 
-    private static func text(in block: [String: Any]) -> String {
+    static func text(in block: [String: Any]) -> String {
         runs(in: block).compactMap { ($0["text"] as? [String: Any])?["content"] as? String }.joined()
     }
 

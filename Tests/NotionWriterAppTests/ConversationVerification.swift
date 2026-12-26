@@ -10,11 +10,11 @@ extension AppVerification {
         await state.sync()
         let writer = WriterWindow(state: state)
         let window = writer.window!
-        let buttons = ["本文を追加", "画像を追加", "記事を取り込む", "動画を取り込む", "対話を取り込む", "全文を取り込む"]
+        let buttons = ["本文を追加", "画像を追加", "記事を取り込む", "動画を取り込む", "対話を取り込む"]
         func containsActionRow(_ view: NSView) -> Bool {
             if let row = view as? NSStackView, row.orientation == .horizontal {
                 let labels = row.arrangedSubviews.compactMap { ($0 as? NSButton)?.title }
-                if Array(labels.prefix(buttons.count)) == buttons { return true }
+                if Array(labels.prefix(buttons.count)) == buttons && !labels.contains("全文を取り込む") { return true }
             }
             return view.subviews.contains(where: containsActionRow)
         }
@@ -31,7 +31,7 @@ extension AppVerification {
         try require(writer.bodyEditor.pasteMarkdown("既存メモ\n\n- 元の項目"), "Could not prepare the existing note")
         let beforeCancel = state.draft
         window.orderFrontRegardless()
-        writer.addFullText()
+        writer.addConversation()
         guard let sheet = window.attachedSheet else { throw CheckFailure.failed("Full text did not open a sheet") }
         window.endSheet(sheet, returnCode: .cancel)
         window.orderOut(nil)
@@ -135,7 +135,70 @@ extension AppVerification {
         print("PASS: AppKit import titles and AI tag, link and layout preservation, widget cleanup and cancellation")
     }
 
+    private static func verifyGoogleSelection() async throws {
+        let header = "メイン コンテンツにスキップユーザー補助ヘルプ\nAI モード\nすべて\n動画\nショート動画\nもっと見る\nPRO\n\n"
+        let text = header + """
+        風のしくみ
+        風について
+        見出し
+        資料を読む
+        画像タイトル
+        +3
+        参照先
+        重複する抜粋...
+        例を挙げて
+        海風
+        パーソナライズなしで試す
+        例を挙げて
+        陸風
+        パーソナライズなしで試す
+        前のプロンプトにスキップする
+        """
+        let html = """
+        <nav>PRO</nav><div data-dvz-sf="aim">
+        <div data-rfsp="1">風のしくみ</div>
+        <div data-container-id="main-col"><p>風について</p><div role="heading">見出し</div>
+        <ol><li><strong>資料</strong>を<a href="https://example.org/read">読む</a></li></ol>
+        <img alt="画像タイトル"><button>参照先 +3</button>
+        <a aria-label="参照先" href="https://example.org/source"></a></div>
+        <div data-container-id="rhs-col"><a href="https://example.org/source">参照先</a>重複する抜粋...</div></div>
+        <div data-dvz-sf="aim"><div data-rfsp="1">例を挙げて</div><div data-container-id="main-col">
+        <p>海風</p><button>パーソナライズなしで試す</button></div></div>
+        <div data-dvz-sf="aim"><div data-rfsp="1">例を挙げて</div><div data-container-id="main-col">
+        <p>陸風</p><button>パーソナライズなしで試す</button></div></div>
+        """
+        let result = try await ConversationImport.prepare(.fullText(text, html: html))
+        let visible = conversationText(result.blocks)
+        try require(result.title == "風のしくみ" && result.summary.contains("3往復") &&
+                    containsInOrder(visible, ["あなた", "風のしくみ", "Google AI モード", "風について", "見出し",
+                                              "資料を読む", "出典", "参照先", "例を挙げて", "海風", "例を挙げて", "陸風"]) &&
+                    !["画像タイトル", "PRO", "+3", "抜粋", "パーソナライズ", "スキップ"].contains(where: visible.contains) &&
+                    conversationLinks(result.blocks) == ["https://example.org/read", "https://example.org/source"] &&
+                    result.blocks.contains { $0["type"] as? String == "numbered_list_item" },
+                    "Search paste lost repeated questions, links or lists, or included browser chrome")
+        let more = try await ConversationImport.prepare(.fullText(text + "\n末尾も大切", html: html))
+        try require(conversationText(more.blocks).contains("末尾も大切"), "Incomplete HTML dropped the tail")
+        let plain = header + "問い\n最初の答え\n\n\n\n+3\n\n出典A\n資料A\n概要...\n\n続きを教えて\n続きの答え\nパーソナライズなしで試す\n前のプロンプトにスキップする"
+        let fallback = try await ConversationImport.prepare(.fullText(plain))
+        try require(containsInOrder(conversationText(fallback.blocks), ["あなた", "問い", "AI", "最初の答え",
+                    "出典A", "資料A", "あなた", "続きを教えて", "AI", "続きの答え"]) &&
+                    !conversationText(fallback.blocks).contains("ショート動画"), "Search plain fallback lost text")
+        print("PASS: Google AI Mode whole-page paste, repeated turns, source deduplication and fallback")
+    }
+
     @MainActor static func verifyClipboardFormatting(root: URL) async throws {
+        try await verifyGoogleSelection()
+        let studio = root.appendingPathComponent("direct-studio.json")
+        let sample = """
+        {"title":"単独の対話","chunkedPrompt":{"chunks":[{"role":"user","text":"質問"},
+        {"role":"model","isThought":true,"text":"非表示"},{"role":"model","text":"回答"}]}}
+        """
+        try sample.write(to: studio, atomically: true, encoding: .utf8)
+        let direct = try await ConversationImport.prepare(.aiStudio(url: nil, file: studio, remember: false))
+        try require(direct.title == "単独の対話" && direct.url == nil && direct.aiStudioBookmark == nil &&
+                    containsInOrder(conversationText(direct.blocks), ["質問", "Google AI Studio", "回答"]) &&
+                    !conversationText(direct.blocks).contains("非表示"), "Direct Studio file needs no URL or bookmark")
+
         let state = try Self.state(root: root.appendingPathComponent("clipboard-format"))
         let writer = WriterWindow(state: state)
         let html = """
@@ -200,7 +263,7 @@ extension AppVerification {
 
         let window = writer.window!
         window.orderFrontRegardless()
-        writer.addFullText()
+        writer.addConversation()
         guard let sheet = window.attachedSheet, let view = sheet.contentView else {
             throw CheckFailure.failed("Could not show full-text sheet")
         }
@@ -214,7 +277,7 @@ extension AppVerification {
             return nil
         }
         guard let field = find(NSTextView.self, in: view, where: { _ in true }),
-              let confirm = find(NSButton.self, in: view, where: { $0.title == "取り込む" }) else {
+              let confirm = find(NSButton.self, in: view, where: { $0.title == "プレビュー" }) else {
             throw CheckFailure.failed("Could not find full-text controls")
         }
         field.string = "  "
@@ -229,12 +292,37 @@ extension AppVerification {
         clipboard.setString("<p><a href='https://example.org/retry'>再試行した本文</a></p>", forType: .html)
         field.selectAll(nil)
         try require(field.readSelection(from: clipboard, type: .string), "Failed to paste from the test clipboard")
+        for _ in 0..<200 where !confirm.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        try require(confirm.title == "本文に追加" && !writer.bodyEditor.string.contains("再試行した本文"),
+                    "Paste did not preview, or mutated the draft before confirmation")
+        guard let back = find(NSButton.self, in: view, where: { $0.title == "原文に戻る" }) else {
+            throw CheckFailure.failed("No way to review the original paste")
+        }
+        back.performClick(nil)
+        try require(field.string == "再試行した本文" && field.isEditable, "Original paste was lost on back")
+        confirm.performClick(nil)
+        for _ in 0..<200 where !confirm.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
         confirm.performClick(nil)
         for _ in 0..<100 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
         let afterRetry = try PagePayload.bodyWithImages(state.draft)
         try require(window.attachedSheet == nil && writer.bodyEditor.string.contains("再試行した本文") &&
                     conversationLinks(afterRetry).contains("https://example.org/retry"),
                     "A corrected rich paste did not preserve its link or close the sheet")
+        writer.addConversation()
+        guard let reopened = window.attachedSheet, let content = reopened.contentView,
+              let urlInput = find(NSTextView.self, in: content, where: { $0.isEditable }) else {
+            throw CheckFailure.failed("Cannot reopen import sheet")
+        }
+        let privateLink = "https://gemini.google.com/app/abcd1234"
+        clipboard.declareTypes([.string], owner: nil)
+        clipboard.setString(privateLink, forType: .string)
+        try require(urlInput.readSelection(from: clipboard, type: .string), "No URL paste")
+        guard let next = find(NSButton.self, in: content, where: { $0.title == "本文を貼り付ける" }) else {
+            throw CheckFailure.failed("Private URL was not recognized")
+        }
+        next.performClick(nil)
+        try require(urlInput.string.isEmpty, "URL was treated as the conversation text")
+        window.endSheet(reopened, returnCode: .cancel)
         window.orderOut(nil)
         print("PASS: clipboard HTML, formatted Notion body, partial HTML fallback, ordinary prose, and sheet retry")
     }
@@ -340,7 +428,7 @@ extension AppVerification {
             try require(conversationText(privateBlocks).contains("ChatGPT"), "Private URL lost the transcript")
             print("PASS: private URL also returned a readable transcript")
         } else {
-            try require(chatState.draft == beforePrivate && chatState.status.contains("全文を取り込む"),
+            try require(chatState.draft == beforePrivate && chatState.status.contains("貼り付け欄"),
                         "Private link failure did not preserve the draft or give instructions")
             print("PASS: app session could not read the private URL; the draft survived and fallback was offered")
         }

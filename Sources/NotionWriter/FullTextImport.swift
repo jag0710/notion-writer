@@ -19,6 +19,7 @@ enum FullTextImport {
             lines = lines.map { $0.hasSuffix("\\") ? String($0.dropLast()) : $0 }
         }
         let isFullPage = lines.lazy.map(trim).filter { !$0.isEmpty }.prefix(navigation.count).elementsEqual(navigation)
+        if !isFullPage, let google = GoogleAIMode.plainTranscript(lines) { return google }
         if isFullPage, let navEnd = lines.firstIndex(where: { trim($0) == navigation.last }) {
             lines.removeFirst(navEnd + 1)
         }

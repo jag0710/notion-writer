@@ -106,6 +106,7 @@ import NotionWriterCore
         root.addArrangedSubview(label("対話取り込み", size: 16))
         explain("SafariでGemini・Google AI Studio・ChatGPTの対話を開き、「Safariから取得」を押します。読み込まれた発言を確認してから本文に追加できます。", in: root)
         explain(SafariConversation.permissions, in: root)
+        explain("Google 検索のAI モードでは、ページを全選択してコピーし、「対話を取り込む」に貼り付けます。Safariの操作権限は不要です。", in: root)
         root.addArrangedSubview(aiStudioDetail)
         disconnectAIStudioButton.target = self
         disconnectAIStudioButton.action = #selector(disconnectAIStudio)
@@ -114,10 +115,6 @@ import NotionWriterCore
 
         root.addArrangedSubview(label("記事取り込み", size: 16))
         explain("元の記事URLをURLプロパティに記録し、本文中のリンクを保持します。", in: root)
-        if let detail = root.arrangedSubviews.last { root.setCustomSpacing(24, after: detail) }
-
-        root.addArrangedSubview(label("全文取り込み", size: 16))
-        explain("コピーした文章を発言の区切り、見出し、段落、出典を保って追加します。", in: root)
     }
 
     @objc private func disconnectAIStudio() {
