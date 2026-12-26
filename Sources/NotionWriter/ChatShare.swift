@@ -4,11 +4,11 @@ import NotionWriterCore
 enum ChatShare {
     private static let payloadMarker = "window.__reactRouterContext.streamController.enqueue("
     private static let maximumBytes = 10 * 1024 * 1024
-    private static let unreadable = WriterError.validation("ChatGPTのページから対話を読み取れませんでした。ブラウザで開き、内容をコピーして「全文を取り込む」に貼り付けてください。")
+    private static let unreadable = WriterError.validation("ChatGPTのページから対話を読み取れませんでした。ブラウザで開き、内容をコピーして「対話を取り込む」の貼り付け欄に貼り付けてください。")
 
     static func load(_ link: ConversationLink) async throws -> Transcript {
         guard case .chatGPTShared(let id) = link else {
-            throw WriterError.validation("非公開の対話はブラウザで開き、コピーした内容を「全文を取り込む」に貼り付けてください。")
+            throw WriterError.validation("非公開の対話はブラウザで開き、コピーした内容を「対話を取り込む」の貼り付け欄に貼り付けてください。")
         }
         let url = URL(string: "https://chatgpt.com/share/" + id)!
         let config = URLSessionConfiguration.ephemeral
@@ -32,7 +32,7 @@ enum ChatShare {
             var data = Data()
             for try await byte in bytes {
                 guard data.count < maximumBytes else {
-                    throw WriterError.validation("共有ページが大きすぎます。内容を分けて「全文を取り込む」に貼り付けてください。")
+                    throw WriterError.validation("共有ページが大きすぎます。内容を分けて「対話を取り込む」の貼り付け欄に貼り付けてください。")
                 }
                 data.append(byte)
             }
@@ -41,7 +41,7 @@ enum ChatShare {
         } catch {
             if Task.isCancelled { throw CancellationError() }
             if let error = error as? WriterError { throw error }
-            throw WriterError.validation("ChatGPTの共有ページに接続できませんでした。共有URLをブラウザで確認するか、「全文を取り込む」を使ってください。")
+            throw WriterError.validation("ChatGPTの共有ページに接続できませんでした。共有URLをブラウザで確認するか、「対話を取り込む」の貼り付け欄を使ってください。")
         }
     }
 
@@ -93,26 +93,6 @@ enum ChatShare {
         let conversation = record(response["data"])
         guard let timeline = value(conversation["linear_conversation"]) as? [Any] else { return nil }
 
-        var citations: [String: String] = [:]
-        for entry in timeline {
-            let metadata = record(record(record(entry)["message"])["metadata"])
-            for group in value(metadata["search_result_groups"]) as? [Any] ?? [] {
-                for source in value(record(group)["entries"]) as? [Any] ?? [] {
-                    let result = record(source)
-                    let reference = record(result["ref_id"])
-                    guard let turn = value(reference["turn_index"]) as? Int,
-                          let kind = value(reference["ref_type"]) as? String,
-                          let index = value(reference["ref_index"]) as? Int,
-                          let address = value(result["url"]) as? String,
-                          let url = PagePayload.bookmarkURL(address),
-                          let label = (value(result["source_name"]) as? String)?.webText ?? url.host else { continue }
-                    let escaped = label.replacingOccurrences(of: "\\", with: "\\\\")
-                        .replacingOccurrences(of: "[", with: "\\[").replacingOccurrences(of: "]", with: "\\]")
-                    citations["turn\(turn)\(kind)\(index)"] = "[\(escaped)](<\(url.absoluteString)>)"
-                }
-            }
-        }
-
         let turns: [Transcript.Turn] = timeline.compactMap { entry in
             let message = record(record(entry)["message"])
             let author = record(message["author"])
@@ -127,7 +107,7 @@ enum ChatShare {
             let text = (strings.isEmpty ? TranscriptFormatting.widgetFields.flatMap { visible(content[$0]) } : strings)
                 .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 .joined(separator: "\n\n")
-            return text.isEmpty ? nil : Transcript.Turn(speaker: role, markdown: text, citations: citations)
+            return text.isEmpty ? nil : Transcript.Turn(speaker: role, markdown: text)
         }
         guard !turns.isEmpty else { return nil }
         return Transcript(turns: turns, title: value(conversation["title"]) as? String)

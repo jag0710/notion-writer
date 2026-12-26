@@ -69,9 +69,11 @@ func verifyVideoAndPropertyRecall(root: URL) async throws {
     }
     let reopened = try AppVerification.state(root: location)
     try require(reopened.recentSends.count == 5 && reopened.recentPropertyInputs.count == 10 &&
-                reopened.recentPropertyInputs[0].urls["url"] == "https://example.com/11" &&
-                reopened.recentPropertyInputs[9].urls["url"] == "https://example.com/2",
+                reopened.recentPropertyInputs[0].tags["reference"] == ["character"] &&
+                reopened.recentPropertyInputs[9].tags["reference"] == ["web"],
                 "Recent property inputs did not persist in order independently of send history")
+    let cache = location.appendingPathComponent(RecentPropertyInput.filename + ".json")
+    try require(try !String(contentsOf: cache, encoding: .utf8).contains("https"), "URL persisted in tag recall")
     let other = NotionDestination(name: "別の保存先", databaseID: UUID(), dataSourceID: UUID())
     try require(try AppVerification.state(root: location, destination: other).recentPropertyInputs.isEmpty,
                 "Recent properties leaked across destinations")
@@ -104,13 +106,12 @@ func verifyVideoAndPropertyRecall(root: URL) async throws {
     let idea = (title.string as NSString).range(of: "アイディア雑記")
     let address = (title.string as NSString).range(of: "https://example.com/11")
     try require(selectedView?.interiorBackgroundStyle == .normal &&
-                character.location != NSNotFound && idea.location != NSNotFound && address.location != NSNotFound &&
+                character.location != NSNotFound && idea.location != NSNotFound && address.location == NSNotFound &&
                 title.attribute(.backgroundColor, at: character.location, effectiveRange: nil) as? NSColor ==
                     NotionTagColors.named("blue").background &&
                 title.attribute(.backgroundColor, at: idea.location, effectiveRange: nil) as? NSColor ==
-                    NotionTagColors.named("yellow").background &&
-                title.attribute(.foregroundColor, at: address.location, effectiveRange: nil) as? NSColor == WriterStyle.ink,
-                "Recent items lost their tag palette or URL contrast")
+                    NotionTagColors.named("yellow").background,
+                "Recent items lost their tag palette or included a URL")
     let editor = NSTextView()
     try require(row.control(row.search, textView: editor, doCommandBy: #selector(NSResponder.moveUp(_:))) &&
                 row.table.selectedRow == row.table.numberOfRows - 1, "Up did not wrap to the last candidate")
@@ -118,13 +119,13 @@ func verifyVideoAndPropertyRecall(root: URL) async throws {
                 row.table.selectedRow == 0, "Down did not wrap to the first selectable row")
     _ = row.control(row.search, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
     try require(reopened.draft.tags == ["reference": ["character"], "notes": ["idea"]] &&
-                reopened.draft.urls == ["url": "https://example.com/11"] &&
+                reopened.draft.urls == ["url": "https://example.com/draft"] &&
                 reopened.draft.title == "残すタイトル" && reopened.draft.body == "残す本文",
                 "Recall through Enter did not replace all properties alone")
     row.filter()
     (row.tableView(row.table, viewFor: row.table.tableColumns.first, row: 1) as? NSButton)?.performClick(nil)
     try require(reopened.draft.tags["reference"] == ["web"] &&
-                reopened.draft.urls["url"] == "https://example.com/10", "Click did not restore the second property set")
+                reopened.draft.urls["url"] == "https://example.com/draft", "Click did not restore the second property set")
     writer.focusProperty(0)
     try verifyCandidateHover(row)
     _ = row.control(row.search, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:)))

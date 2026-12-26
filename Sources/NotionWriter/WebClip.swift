@@ -88,11 +88,11 @@ enum WebClip {
         try await WebResource.read(url, limit: ImageAttachments.maximumBytes).0
     }
 
-    fileprivate static func block(_ kind: String, runs: [[String: Any]]) -> [String: Any] {
+    static func block(_ kind: String, runs: [[String: Any]]) -> [String: Any] {
         ["object": "block", "type": kind, kind: ["rich_text": runs]]
     }
 
-    fileprivate static func textRuns(_ text: String, link: URL?, marks: [String: Bool] = [:]) -> [[String: Any]] {
+    static func textRuns(_ text: String, link: URL?, marks: [String: Bool] = [:]) -> [[String: Any]] {
         PagePayload.chunks(text).map { chunk in
             var content: [String: Any] = ["content": chunk]
             if let link { content["link"] = ["url": link.absoluteString] }

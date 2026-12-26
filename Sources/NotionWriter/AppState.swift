@@ -10,7 +10,15 @@ import NotionWriterCore
     private(set) var activeDestination: NotionDestination?
     var connection: Connection? { activeDestination?.connection }
     var schema: Schema?
-    var draft: Draft
+    private var workspace: DraftTabs
+    var tabs: [DraftTabs.Tab] { workspace.tabs }
+    var selectedIndex: Int { workspace.selection }
+    var selectedTabID: UUID { tabs[selectedIndex].id }
+    var canChangeTabs: Bool { !busy && !importingImages && !changingDestination }
+    var draft: Draft {
+        get { workspace.current }
+        set { workspace.current = newValue }
+    }
     var status = "未接続 · サンプルタグを表示中 · 下書きはローカル保存"
     var busy = false
     var syncing = false
@@ -27,14 +35,14 @@ import NotionWriterCore
     var recentPropertyInputs: [RecentPropertyInput] {
         guard let connection else { return [] }
         let key = store.draftName(for: connection)
-        if let inputs = recentPropertiesByDestination[key] { return inputs }
-        return recentSends.lazy.filter { $0.destination.connection == connection }
-            .prefix(RecentPropertyInput.limit).map { RecentPropertyInput(draft: $0.draft) }
+        let inputs = recentPropertiesByDestination[key] ?? recentSends
+            .filter { !$0.isLocalCopy && $0.destination?.connection == connection }
+            .map { RecentPropertyInput(draft: $0.draft) }
+        return Array(inputs.map { $0.available(in: visibleSchema) }
+            .filter { !$0.tags.isEmpty }.prefix(RecentPropertyInput.limit))
     }
     private(set) var sendingID: UUID?
     private(set) var historyFeedback: String?
-    private var aiStudioFiles: [String: Data]
-    var aiStudioFileCount: Int { aiStudioFiles.count }
     private var pendingSave: DispatchWorkItem?
     private var generation = 0
     private let clientOverride: (() throws -> NotionClient)?
@@ -73,9 +81,8 @@ import NotionWriterCore
         let storedConnection = destination?.connection
         store = local
         activeDestination = destination
-        aiStudioFiles = (try? local.read([String: Data].self, name: AIStudioAccess.storeName)) ?? [:]
         schema = try local.read(Schema.self, name: cacheName(storedConnection))
-        draft = try local.read(Draft.self, name: local.draftName(for: storedConnection)) ?? Draft()
+        workspace = try local.read(DraftTabs.self, name: local.draftName(for: storedConnection)) ?? DraftTabs()
         recentSends = Array(try SendRecord.load(from: local, destination: destination).prefix(historyLimit))
         recentPropertiesByDestination = (try? local.read([String: [RecentPropertyInput]].self,
                                                          name: RecentPropertyInput.filename)) ?? [:]
@@ -110,7 +117,7 @@ import NotionWriterCore
     }
     func flush() throws {
         pendingSave?.cancel(); pendingSave = nil
-        try store.write(draft, name: store.draftName(for: connection))
+        try store.write(workspace, name: store.draftName(for: connection))
     }
     func setClearShortcut(_ value: Shortcut) {
         clearShortcut = value
@@ -118,15 +125,71 @@ import NotionWriterCore
     }
     func clearDraft() throws {
         guard canClearDraft else { return }
-        let empty = Draft()
-        try store.write(empty, name: store.draftName(for: connection))
-        pendingSave?.cancel()
-        pendingSave = nil
-        draft = empty
+        try archive(draft, as: .cleared)
+        try writeEditor(Draft())
         draftRevision += 1
-        status = "入力をクリアしました"
+        status = "入力をクリアしました。設定の「履歴」から復元できます。"
         updated?()
     }
+
+    private func archive(_ value: Draft, as result: SendRecord.Result) throws {
+        guard !value.isEmpty else { return }
+        try saveRecord(SendRecord(id: UUID(), destination: activeDestination, attemptedAt: Date(),
+                                  draft: value, result: result))
+        historyFeedback = nil
+    }
+
+    private func commitTabs(_ next: DraftTabs) throws {
+        let changed = next.tabs[next.selection].id != selectedTabID
+        try persist(next)
+        if changed {
+            draftRevision += 1
+            status = draft.submissionPending ? pendingSaveMessage : ""
+        }
+        updated?()
+    }
+
+    func newTab() throws {
+        guard canChangeTabs else { return }
+        var next = workspace
+        next.append(Draft())
+        try commitTabs(next)
+    }
+
+    func selectTab(_ index: Int) throws {
+        guard canChangeTabs, tabs.indices.contains(index), index != selectedIndex else { return }
+        var next = workspace
+        next.selection = index
+        try commitTabs(next)
+    }
+
+    func closeTab(_ index: Int) throws {
+        guard canChangeTabs, tabs.indices.contains(index), !tabs[index].draft.submissionPending else { return }
+        var next = workspace
+        try archive(tabs[index].draft, as: .closed)
+        next.remove(index)
+        try commitTabs(next)
+    }
+
+    func canRestore(_ record: SendRecord) -> Bool {
+        canChangeTabs && record.isLocalCopy && (record.destination == nil || record.destination?.connection == connection)
+    }
+
+    func restore(_ id: UUID) throws {
+        guard let record = recentSends.first(where: { $0.id == id }), canRestore(record) else { return }
+        var copy = record.draft
+        copy.submissionID = nil
+        copy.pendingPageID = nil
+        copy.submissionPending = false
+        if record.destination == nil && connection != nil {
+            copy.tags = [:]
+            copy.urls = [:]
+        }
+        var next = workspace
+        next.append(copy)
+        try commitTabs(next)
+    }
+
     func opened() {
         guard connection != nil, schema?.needsRefresh() ?? true else { return }
         Task { await sync() }
@@ -180,24 +243,26 @@ import NotionWriterCore
         let sameSource = connection == candidate
         try flush()
         let destinationDraftName = store.draftName(for: candidate)
-        var nextDraft: Draft
+        var next: DraftTabs
         if sameSource {
-            nextDraft = draft
-        } else if let existing = try store.read(Draft.self, name: destinationDraftName) {
-            nextDraft = existing
-        } else if connection == nil && !draft.submissionPending {
-            nextDraft = draft
-            nextDraft.tags = [:]
-            nextDraft.urls = [:]
+            next = workspace
+        } else if let existing = try store.read(DraftTabs.self, name: destinationDraftName) {
+            next = existing
+        } else if connection == nil && !tabs.contains(where: { $0.draft.submissionPending }) {
+            next = workspace
+            for index in next.tabs.indices {
+                next.tabs[index].draft.tags = [:]
+                next.tabs[index].draft.urls = [:]
+            }
         } else {
-            nextDraft = Draft()
+            next = DraftTabs()
         }
         if clientOverride == nil { try Keychain.save(credential, databaseID: id) }
         try store.write(result, name: cacheName(candidate))
-        try store.write(nextDraft, name: destinationDraftName)
+        try store.write(next, name: destinationDraftName)
         try store.write(target, name: "destination")
         if !sameSource { draftRevision += 1 }
-        generation += 1; activeDestination = target; schema = result; draft = nextDraft
+        generation += 1; activeDestination = target; schema = result; workspace = next
         status = target.name + " · 接続済み"
     }
     func submit(onAccepted: (() -> Void)? = nil) async {
@@ -222,12 +287,17 @@ import NotionWriterCore
     }
 
     func canRetry(_ record: SendRecord) -> Bool {
-        !busy && !importingImages && !changingDestination && record.result != .sent && connection == record.destination.connection
+        canChangeTabs && (record.result == .failed || record.result == .uncertain) &&
+            connection != nil && connection == record.destination?.connection
     }
 
     func retry(_ id: UUID, confirmedMissing: Bool) async {
         guard let record = recentSends.first(where: { $0.id == id }), canRetry(record), let target = activeDestination,
               record.result != .uncertain || confirmedMissing else { return }
+        if let index = tabs.firstIndex(where: { $0.draft.submissionID == id }), index != selectedIndex {
+            do { try selectTab(index) }
+            catch { historyFeedback = error.localizedDescription; updated?(); return }
+        }
         await deliver(record, to: target, tracksEditor: draft.submissionID == id, fromHistory: true)
     }
 
@@ -239,10 +309,16 @@ import NotionWriterCore
     }
 
     private func writeEditor(_ value: Draft) throws {
-        try store.write(value, name: store.draftName(for: connection))
+        var next = workspace
+        next.current = value
+        try persist(next)
+    }
+
+    private func persist(_ next: DraftTabs) throws {
+        try store.write(next, name: store.draftName(for: connection))
         pendingSave?.cancel()
         pendingSave = nil
-        draft = value
+        workspace = next
     }
 
     private func deliver(_ source: SendRecord, to target: NotionDestination, tracksEditor: Bool,
@@ -274,7 +350,8 @@ import NotionWriterCore
             if !fromHistory {
                 let input = RecentPropertyInput(draft: record.draft)
                 var next = recentPropertiesByDestination
-                next[store.draftName(for: target.connection)] = Array(([input] + previousInputs).prefix(RecentPropertyInput.limit))
+                let inputs = input.tags.isEmpty ? previousInputs : [input] + previousInputs
+                next[store.draftName(for: target.connection)] = Array(inputs.prefix(RecentPropertyInput.limit))
                 try store.write(next, name: RecentPropertyInput.filename)
                 recentPropertiesByDestination = next
             }
@@ -474,17 +551,6 @@ import NotionWriterCore
         }
     }
 
-    func aiStudioFile(for id: String) -> URL? {
-        guard let bookmark = aiStudioFiles[id] else { return nil }
-        return AIStudioAccess.resolve(bookmark)
-    }
-
-    func disconnectAIStudioFiles() throws {
-        try store.write([String: Data](), name: AIStudioAccess.storeName)
-        aiStudioFiles.removeAll()
-        updated?()
-    }
-
     private var webCollectionTag: (String, String)? {
         let matches = visibleSchema.tags.flatMap { property in
             property.options.filter { $0.name == "ネット収集情報" }.map { (property.id, $0.id) }
@@ -531,16 +597,6 @@ import NotionWriterCore
                 try writeEditor(next)
             }
             status = "本文に取り込みました"
-            if let bookmark = prepared.aiStudioBookmark {
-                var next = aiStudioFiles
-                next[bookmark.id] = bookmark.data
-                do {
-                    try store.write(next, name: AIStudioAccess.storeName)
-                    aiStudioFiles = next
-                } catch {
-                    status = "本文に取り込みました。ファイルへの接続は保存できませんでした。"
-                }
-            }
             return true
         } catch is CancellationError {
             status = "取り込みをキャンセルしました。"

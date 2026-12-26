@@ -143,8 +143,16 @@ final class OfflineProtocol: URLProtocol {
         let api = NotionClient(token: "offline-test-only", session: URLSession(configuration: config))
         return try AppState(qa: false, dataRoot: root, clientOverride: { api }, preferences: preferences)
     }
-    @MainActor static func main() async {
-        _ = NSApplication.shared
+    @MainActor static func main() {
+        let app = NSApplication.shared
+        Task { @MainActor in
+            await verify()
+            exit(0)
+        }
+        app.run()
+    }
+
+    @MainActor static func verify() async {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("NotionWriterVerification-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         do {
@@ -157,6 +165,8 @@ final class OfflineProtocol: URLProtocol {
                 try await verifyConversationSamples(Array(CommandLine.arguments.dropFirst(2)), root: root)
                 return
             }
+            try await verifyTabs(root: root)
+            try await verifySafari(root: root)
             try verifyTitleLineSpacing(root: root)
             try await verifyEditorUndo(root: root)
             let state = try state(root: root)

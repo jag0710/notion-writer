@@ -79,6 +79,7 @@ final class TitleEditor: WriterTextView, NSLayoutManagerDelegate {
 
 final class WriterPanel: NSPanel {
     var save: (() -> Void)?
+    var tabCommand: ((String) -> Void)?
     var clearShortcut: (() -> Shortcut)?
     var clear: (() -> Void)?
     override var canBecomeKey: Bool { true }
@@ -101,6 +102,11 @@ final class WriterPanel: NSPanel {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if performClearShortcut(event, responder: firstResponder) || performHistoryShortcut(event) { return true }
+        if attachedSheet == nil, event.modifierFlags.intersection(Shortcut.commandModifiers) == .command,
+           let key = event.charactersIgnoringModifiers?.lowercased(), ["t", "w"].contains(key) {
+            if !event.isARepeat && (firstResponder as? NSTextView)?.hasMarkedText() != true { tabCommand?(key) }
+            return true
+        }
         if Shortcut.send.matches(event) {
             if (firstResponder as? NSTextView)?.hasMarkedText() != true { save?() }
             return true
@@ -121,6 +127,14 @@ final class WriterPanel: NSPanel {
     let properties = stack(.vertical, spacing: 0)
     let status = label("", size: 11, color: .secondaryLabelColor)
     private let sendButton = NSButton(title: "送信", target: nil, action: nil)
+    let tabBar = DraftTabBar()
+    let tabsButton = QuietButton(title: "タブ", target: nil, action: nil)
+    private var tabBarHeight: NSLayoutConstraint!
+    private var barHeight: CGFloat { tabBar.isHidden ? 0 : 25 * state.display.scale }
+    private var currentTab: UUID?
+    private var positions: [UUID: (expanded: Bool, title: NSRange, body: NSRange)] = [:]
+    var openSettings: (() -> Void)?
+    let settingsButton = QuietButton(title: "", target: nil, action: nil)
     private let clearButton = NSButton(title: "入力をクリア", target: nil, action: nil)
     let pendingButton = NSButton(title: "保存結果を確認…", target: nil, action: nil)
     let bodyButton = QuietButton(title: "本文を追加", target: nil, action: nil)
@@ -139,10 +153,8 @@ final class WriterPanel: NSPanel {
     private let articleButton = QuietButton(title: "記事を取り込む", target: nil, action: nil)
     private let videoButton = QuietButton(title: "動画を取り込む", target: nil, action: nil)
     private let conversationButton = QuietButton(title: "対話を取り込む", target: nil, action: nil)
-    private let fullTextButton = QuietButton(title: "全文を取り込む", target: nil, action: nil)
     private lazy var articlePrompt = ImportURLPrompt(title: "記事を取り込む", instruction: "公開記事のURLを入力してください。", fieldLabel: "記事のURL")
     private lazy var videoPrompt = ImportURLPrompt(title: "動画を取り込む", instruction: "YouTubeの動画URLを入力してください。", fieldLabel: "動画のURL")
-    private lazy var conversationPrompt = ImportURLPrompt(title: "対話を取り込む", instruction: "URLを貼り付けて下さい", fieldLabel: "対話のURL")
     private lazy var fullTextPrompt = FullTextPrompt()
     let imageCount = label("", size: 11, color: .secondaryLabelColor)
     private let imageSizeWarning = label("5MB以上の画像が含まれています", size: 11,
@@ -189,13 +201,28 @@ final class WriterPanel: NSPanel {
         panel.minSize = NSSize(width: preferredWidth, height: 260)
         super.init(window: panel); panel.delegate = self
         panel.save = { [weak self] in self?.submit() }
+        panel.tabCommand = { [weak self] key in
+            if key == "t" { self?.newTab() } else { self?.closeTab() }
+        }
         panel.clearShortcut = { state.clearShortcut }
         panel.clear = { [weak self] in self?.clearInput() }
         let root = scaledStack(stack(.vertical, spacing: 10)); rootStack = root; root.translatesAutoresizingMaskIntoConstraints = false
         let content = WriterCardView(); content.importFiles = { [weak self] urls in self?.importImages(urls) }
         content.importData = { [weak self] data in self?.importImageData(data) }; content.wantsLayer = true; content.layer?.backgroundColor = NSColor.white.cgColor; content.layer?.cornerRadius = 14; content.layer?.borderWidth = 1; content.layer?.borderColor = NSColor(white: 0.9, alpha: 1).cgColor; content.layer?.masksToBounds = true; panel.contentView = content; content.addSubview(root)
+        tabBar.translatesAutoresizingMaskIntoConstraints = false
+        tabBar.isHidden = true
+        tabBar.add.target = self
+        tabBar.add.action = #selector(newTab)
+        tabBar.close.target = self
+        tabBar.close.action = #selector(closeTab)
+        tabBar.select = { [weak self] index in self?.switchTab(index) }
+        content.addSubview(tabBar)
+        tabBarHeight = tabBar.heightAnchor.constraint(equalToConstant: 0)
+        NSLayoutConstraint.activate([tabBar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                                     tabBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                                     tabBar.bottomAnchor.constraint(equalTo: content.bottomAnchor), tabBarHeight])
         minimumWidth = content.widthAnchor.constraint(greaterThanOrEqualToConstant: preferredWidth); minimumWidth.isActive = true
-        NSLayoutConstraint.activate([scaledConstraint(root.topAnchor.constraint(equalTo: content.topAnchor, constant: 20)),scaledConstraint(root.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -16)),scaledConstraint(root.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24)),scaledConstraint(root.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24))])
+        NSLayoutConstraint.activate([scaledConstraint(root.topAnchor.constraint(equalTo: content.topAnchor, constant: 20)),scaledConstraint(root.bottomAnchor.constraint(lessThanOrEqualTo: tabBar.topAnchor, constant: -16)),scaledConstraint(root.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24)),scaledConstraint(root.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24))])
         let titleScroll = editorScroll(titleEditor); titleHeight = titleScroll.heightAnchor.constraint(equalToConstant: 80); titleHeight.isActive = true
         titleEditor.layoutManager?.delegate = titleEditor
         titleEditor.setAccessibilityLabel("文章（Notionのタイトル）"); titleEditor.string = state.draft.title
@@ -219,8 +246,7 @@ final class WriterPanel: NSPanel {
         let actions = scaledStack(stack(.horizontal, spacing: 16))
         for (button, action) in [(bodyButton, #selector(toggleBody)), (imageButton, #selector(addImages)),
                                  (articleButton, #selector(addArticle)), (videoButton, #selector(addVideo)),
-                                 (conversationButton, #selector(addConversation)),
-                                 (fullTextButton, #selector(addFullText))] {
+                                 (conversationButton, #selector(addConversation))] {
             button.target = self
             button.action = action
             button.imagePosition = .imageLeading
@@ -285,6 +311,11 @@ final class WriterPanel: NSPanel {
         sendButton.bezelStyle = .rounded
         footer.addArrangedSubview(sendButton)
         scaledConstraint(sendButton.widthAnchor.constraint(equalToConstant: 120)).isActive = true
+        tabsButton.target = self
+        tabsButton.action = #selector(toggleTabs)
+        tabsButton.imagePosition = .imageLeading
+        tabsButton.imageHugsTitle = true
+        footer.addArrangedSubview(tabsButton)
         pendingButton.target = self
         pendingButton.action = #selector(resolvePending)
         pendingButton.bezelStyle = .rounded
@@ -296,6 +327,14 @@ final class WriterPanel: NSPanel {
         clearButton.action = #selector(clearInput)
         clearButton.bezelStyle = .rounded
         footer.addArrangedSubview(clearButton)
+        settingsButton.target = self
+        settingsButton.action = #selector(settingsClicked)
+        settingsButton.imagePosition = .imageOnly
+        settingsButton.toolTip = "設定を開く"
+        settingsButton.setAccessibilityLabel("設定を開く")
+        scaledConstraint(settingsButton.widthAnchor.constraint(equalToConstant: 24)).isActive = true
+        scaledConstraint(settingsButton.heightAnchor.constraint(equalToConstant: 24)).isActive = true
+        footer.addArrangedSubview(settingsButton)
         root.addArrangedSubview(footer)
         footer.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         panel.contentMinSize = NSSize(width: preferredWidth, height: 260); panel.setContentSize(NSSize(width: preferredWidth,height: 480)); panel.initialFirstResponder = titleEditor; update(); panel.setContentSize(NSSize(width: preferredWidth, height: 480)); fitContent(); panel.center()
@@ -331,7 +370,11 @@ final class WriterPanel: NSPanel {
         articleButton.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)?.withSymbolConfiguration(actionSymbol)
         videoButton.image = NSImage(systemSymbolName: "play.rectangle", accessibilityDescription: nil)?.withSymbolConfiguration(actionSymbol)
         conversationButton.image = NSImage(systemSymbolName: "bubble.left.and.bubble.right", accessibilityDescription: nil)?.withSymbolConfiguration(actionSymbol)
-        fullTextButton.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)?.withSymbolConfiguration(actionSymbol)
+        tabsButton.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)?
+            .withSymbolConfiguration(actionSymbol)
+        tabsButton.font = state.display.scaledFont(size: 11)
+        settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "設定")?
+            .withSymbolConfiguration(.init(pointSize: 15 * scale, weight: .regular))
         let footerFont = state.display.scaledFont(size: 11)
         for field in [status, imageCount, imageSizeWarning] { field.font = footerFont }
         for button in [sendButton, pendingButton, clearButton] { button.font = footerFont }
@@ -459,13 +502,53 @@ final class WriterPanel: NSPanel {
         guard titleEditor.isEditable, !state.importingImages else { return }
         let available = input.available(in: state.visibleSchema)
         state.draft.tags = available.tags
-        state.draft.urls = available.urls
         state.edited()
         update()
         focusTitle()
     }
 
+    @objc func toggleTabs() {
+        propertyPickers.forEach { $0.collapse() }
+        tabBar.isHidden.toggle()
+        tabBar.revealSelection()
+        update()
+    }
+
+    @objc func newTab() { changeTab { try state.newTab() } }
+    @objc func closeTab() {
+        guard state.tabs.count > 1 else { hide(); return }
+        changeTab { try state.closeTab(state.selectedIndex) }
+    }
+    func switchTab(_ index: Int) {
+        guard state.selectedIndex != index else { return }
+        changeTab { try state.selectTab(index) }
+    }
+    private func changeTab(_ change: () throws -> Void) {
+        guard state.canChangeTabs, window?.attachedSheet == nil,
+              (window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+        propertyPickers.forEach { $0.collapse() }
+        window?.makeFirstResponder(titleEditor)
+        do {
+            try change()
+            tabBar.isHidden = false
+            tabBar.revealSelection()
+            update()
+        } catch { showError(error) }
+    }
+
     func update() {
+        let switched = currentTab != state.selectedTabID
+        if switched {
+            if let currentTab {
+                positions[currentTab] = (bodyExpanded, titleEditor.selectedRange(), bodyEditor.selectedRange())
+                let ids = Set(state.tabs.map(\.id))
+                positions = positions.filter { ids.contains($0.key) }
+                propertyPickers.forEach { $0.collapse() }
+                window?.makeFirstResponder(titleEditor)
+            }
+            currentTab = state.selectedTabID
+            bodyExpanded = positions[state.selectedTabID]?.expanded ?? false
+        }
         if loadedDraftRevision != state.draftRevision {
             loadedDraftRevision = state.draftRevision
             resettingDraft = true
@@ -475,13 +558,14 @@ final class WriterPanel: NSPanel {
             titleEditor.resetEditHistory()
             bodyEditor.resetEditHistory()
             loadedBody = nil
+            if !bodyExpanded { bodyEditor.string = "" }
             bodyLoadError = nil
             resettingDraft = false
         }
         loadBodyDraft()
         updateEditorAvailability()
         let destination = state.activeDestination?.name
-        let quiet = bodyLoadError == nil && ((destination.map { state.status.hasPrefix($0 + " · ") } ?? false) ||
+        let quiet = bodyLoadError == nil && (state.status.isEmpty || (destination.map { state.status.hasPrefix($0 + " · ") } ?? false) ||
             ["プロパティを同期中…", "Notionに保存しました", "保存結果を確認しました",
              "入力をクリアしました", "未接続 · サンプルタグを表示中 · 下書きはローカル保存"].contains(state.status) ||
             state.status.hasSuffix("枚追加しました"))
@@ -518,7 +602,6 @@ final class WriterPanel: NSPanel {
             articleButton.font = bodyButton.font
             videoButton.font = bodyButton.font
             conversationButton.font = bodyButton.font
-            fullTextButton.font = bodyButton.font
             renderedDisplay = state.display
             fitContent()
             if needsPosition && state.display.fixedPosition && window?.isVisible == true { positionAtFixedLocation() }
@@ -529,6 +612,15 @@ final class WriterPanel: NSPanel {
             titleEditor.string = state.draft.title
         }
         updateBodyPresentation()
+        if switched {
+            let position = positions[state.selectedTabID]
+            for (editor, saved) in [(titleEditor as WriterTextView, position?.title), (bodyEditor, position?.body)] {
+                let length = editor.string.utf16.count
+                let range = saved.flatMap { NSMaxRange($0) <= length ? $0 : nil } ?? NSRange(location: length, length: 0)
+                editor.setSelectedRange(range)
+                editor.scrollRangeToVisible(range)
+            }
+        }
         fitContent()
     }
 
@@ -539,7 +631,6 @@ final class WriterPanel: NSPanel {
         articleButton.isEnabled = bodyEditor.isEditable
         videoButton.isEnabled = titleEditor.isEditable && !state.importingImages
         conversationButton.isEnabled = bodyEditor.isEditable
-        fullTextButton.isEnabled = bodyEditor.isEditable
     }
 
     private func updateFooterActions() {
@@ -548,6 +639,11 @@ final class WriterPanel: NSPanel {
             !state.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         sendButton.bezelColor = sendButton.isEnabled ? .systemBlue : nil
         clearButton.isEnabled = state.canClearDraft
+        tabsButton.title = state.tabs.count > 1 ? "タブ \(state.tabs.count)" : "タブ"
+        tabsButton.toolTip = tabBar.isHidden ? "タブを表示" : "タブを隠す"
+        tabsButton.contentTintColor = tabBar.isHidden ? WriterStyle.muted : .systemBlue
+        tabBarHeight.constant = barHeight
+        if !tabBar.isHidden { tabBar.update(state) }
     }
 
     func windowDidResize(_ notification: Notification) { fitContent() }
@@ -561,7 +657,7 @@ final class WriterPanel: NSPanel {
         let sections = rootStack.arrangedSubviews.filter { !$0.isHidden }
         let otherSections = sections.filter { $0 !== propertyScroll && $0 !== rootStack.arrangedSubviews.first && $0 !== bodyScroll }
         let sectionSpacing = titleToPropertiesSpacing + CGFloat(max(0, sections.count - 2)) * rootStack.spacing
-        let fixedHeight = 36 * state.display.scale + sectionSpacing + otherSections.reduce(CGFloat(0)) { $0 + $1.fittingSize.height }
+        let fixedHeight = barHeight + 36 * state.display.scale + sectionSpacing + otherSections.reduce(CGFloat(0)) { $0 + $1.fittingSize.height }
         let naturalProperties = max(26 * state.display.scale, properties.fittingSize.height + 2 * state.display.scale)
         // Keep the properties usable while giving long notes most of the available height.
         let reservedProperties = min(naturalProperties, max(86 * state.display.scale, maximumHeight * 0.30))
@@ -580,7 +676,7 @@ final class WriterPanel: NSPanel {
             bodyHeight.constant = max(44 * state.display.scale, remainingHeight - propertyHeight.constant)
         }
         content.layoutSubtreeIfNeeded()
-        let height = min(maximumHeight, max(180 * state.display.scale, rootStack.fittingSize.height + 36 * state.display.scale))
+        let height = min(maximumHeight, max(180 * state.display.scale, rootStack.fittingSize.height + barHeight + 36 * state.display.scale))
         let width = min(visible.width - 32, max(preferredWidth, content.bounds.width))
         let top = bodyExpanded ? visible.maxY - 20 : min(window.frame.maxY, visible.maxY - 20)
         let x = min(max(window.frame.minX, visible.minX + 16), visible.maxX - width - 16)
@@ -645,12 +741,21 @@ final class WriterPanel: NSPanel {
         }
     }
 
+    // A click can queue work just before another tab or destination is selected.
+    private func scheduleForDraft(_ work: @escaping @MainActor () async -> Void) {
+        let revision = state.draftRevision
+        Task {
+            guard revision == state.draftRevision else { return }
+            await work()
+        }
+    }
+
     func importImages(_ urls: [URL], at offset: Int? = nil) {
         guard bodyEditor.isEditable, !bodyEditor.hasMarkedText() else { return }
         loadBodyDraft(force: true)
         if bodyLoadError != nil { update(); return }
         let caret = offset ?? (bodyEditor.string as NSString).length
-        Task { await state.addImageFiles(urls) { try insertImages($0, at: caret) } }
+        scheduleForDraft { [self] in await state.addImageFiles(urls) { try insertImages($0, at: caret) } }
     }
 
     func importImageData(_ data: Data, at offset: Int? = nil) {
@@ -658,7 +763,7 @@ final class WriterPanel: NSPanel {
         loadBodyDraft(force: true)
         if bodyLoadError != nil { update(); return }
         let caret = offset ?? (bodyEditor.string as NSString).length
-        Task { await state.addImageData(data) { try insertImages($0, at: caret) } }
+        scheduleForDraft { [self] in await state.addImageData(data) { try insertImages($0, at: caret) } }
     }
 
     @objc private func addVideo() {
@@ -666,7 +771,7 @@ final class WriterPanel: NSPanel {
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
         propertyPickers.forEach { $0.collapse() }
         videoPrompt.show(in: window) { [weak self] url in
-            Task {
+            self?.scheduleForDraft { [weak self] in
                 guard let self else { return }
                 await self.state.addVideo(url) { !self.titleEditor.hasMarkedText() }
             }
@@ -689,7 +794,7 @@ final class WriterPanel: NSPanel {
     private func importWebContent(_ source: WebClip.Source, replacing range: NSRange) {
         guard bodyEditor.isEditable, !bodyEditor.hasMarkedText() else { return }
         let previousBody = bodyEditor.string
-        Task {
+        scheduleForDraft { [self] in
             await state.addWebContent(source) { content in
                 guard bodyEditor.string == previousBody else {
                     throw WriterError.validation("本文が変わりました。もう一度貼り付けてください。")
@@ -725,80 +830,12 @@ final class WriterPanel: NSPanel {
         guard let window, window.attachedSheet == nil, bodyEditor.isEditable,
               (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
         propertyPickers.forEach { $0.collapse() }
-        conversationPrompt.show(in: window) { [weak self] url in self?.openConversation(url) }
-    }
-
-    @objc func addFullText() {
-        guard window?.attachedSheet == nil else { return }
-        showFullText()
-    }
-
-    private func showFullText(for sourceURL: URL? = nil, allowAIStudioFile: Bool = false) {
-        guard let window, bodyEditor.isEditable,
-              (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
-        propertyPickers.forEach { $0.collapse() }
-        let chooseFile: (() -> Void)?
-        if allowAIStudioFile, let sourceURL {
-            chooseFile = { [weak self] in self?.chooseAIStudioFile(for: sourceURL) }
-        } else {
-            chooseFile = nil
-        }
-        fullTextPrompt.show(in: window, url: sourceURL, chooseFile: chooseFile) { [weak self] text, html, base in
+        let revision = state.draftRevision
+        fullTextPrompt.show(in: window) { [weak self] source in
             guard let self else { return "入力画面を開き直してください。" }
-            let inserted = await importConversation(.fullText(text, sourceURL: sourceURL, html: html, base: base))
+            guard state.draftRevision == revision else { return "下書きが変わりました。元のタブを確認してください。" }
+            let inserted = await importConversation(source)
             return inserted ? nil : state.status
-        }
-    }
-
-    private func openConversation(_ url: URL) {
-        switch try? ConversationLink(url) {
-        case .chatGPTShared:
-            startConversation(.url(url), fallbackURL: url)
-        case .aiStudio(let id):
-            if let file = state.aiStudioFile(for: id) {
-                startConversation(.aiStudio(url: url, file: file, remember: false), fallbackURL: url)
-            } else {
-                showFullText(for: url, allowAIStudioFile: true)
-            }
-        case .chatGPTPrivate, nil:
-            showFullText(for: url)
-        }
-    }
-
-    private func chooseAIStudioFile(for url: URL) {
-        guard let window else { return }
-        let panel = NSOpenPanel()
-        panel.title = "Google AI Studioの対話ファイル"
-        panel.prompt = "読み込む"
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.beginSheetModal(for: window) { [weak self] result in
-            if result == .OK, let file = panel.url {
-                self?.startConversation(.aiStudio(url: url, file: file, remember: true), fallbackURL: url)
-            } else {
-                self?.showFullText(for: url, allowAIStudioFile: true)
-            }
-        }
-    }
-
-    private func startConversation(_ source: ConversationImport.Source, fallbackURL: URL) {
-        Task {
-            guard !(await importConversation(source)), let window, window.isVisible,
-                  window.attachedSheet == nil, !state.importingImages else { return }
-            let alert = NSAlert()
-            alert.messageText = "対話を取り込めませんでした"
-            alert.informativeText = state.status
-            alert.addButton(withTitle: "全文を取り込む")
-            alert.addButton(withTitle: "閉じる")
-            alert.beginSheetModal(for: window) { [weak self] result in
-                if result == .alertFirstButtonReturn {
-                    if case .aiStudio = try? ConversationLink(fallbackURL) {
-                        self?.showFullText(for: fallbackURL, allowAIStudioFile: true)
-                    } else {
-                        self?.showFullText(for: fallbackURL)
-                    }
-                }
-            }
         }
     }
 
@@ -992,6 +1029,10 @@ final class WriterPanel: NSPanel {
             if state.display.fixedPosition { positionAtFixedLocation() }
         }
     }
+    @objc private func settingsClicked() {
+        propertyPickers.forEach { $0.collapse() }
+        openSettings?()
+    }
     @objc private func clearInput() {
         guard state.canClearDraft else { return }
         if (window?.firstResponder as? NSTextView)?.hasMarkedText() == true { return }
@@ -1008,7 +1049,7 @@ final class WriterPanel: NSPanel {
         guard bodyLoadError == nil else { return }
         if let editor = window?.firstResponder as? NSTextView, editor.hasMarkedText() { return }
         propertyPickers.forEach { $0.collapse() }
-        Task { await state.submit { [weak self] in self?.orderOut() } }
+        scheduleForDraft { [self] in await state.submit { [weak self] in self?.orderOut() } }
     }
     @objc func resolvePending() {
         let alert = NSAlert(); alert.messageText = "Notionで保存結果を確認してください"

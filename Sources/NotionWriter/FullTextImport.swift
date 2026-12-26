@@ -19,10 +19,20 @@ enum FullTextImport {
             lines = lines.map { $0.hasSuffix("\\") ? String($0.dropLast()) : $0 }
         }
         let isFullPage = lines.lazy.map(trim).filter { !$0.isEmpty }.prefix(navigation.count).elementsEqual(navigation)
+        if !isFullPage, let google = GoogleAIMode.plainTranscript(lines) { return google }
         if isFullPage, let navEnd = lines.firstIndex(where: { trim($0) == navigation.last }) {
             lines.removeFirst(navEnd + 1)
         }
 
+        // Safari's full-page plain text may include ChatGPT history and a composer footer.
+        if let start = lines.firstIndex(where: { ["あなたの発言", "you said"].contains(trim($0).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ":："))) }),
+           lines[..<start].contains(where: { ["コンテンツへとスキップする", "コンテンツへスキップ", "Skip to content"].contains(trim($0)) }),
+           lines[start...].contains(where: { role(for: trim($0).trimmingCharacters(in: CharacterSet(charactersIn: ":：")), defaultAssistant: "ai") == "assistant" }) {
+            lines.removeFirst(start)
+            if let end = lines.lastIndex(where: { $0.hasPrefix("ChatGPT の回答は必ずしも正しいとは限りません") || $0.hasPrefix("ChatGPT can make mistakes.") }) {
+                lines.removeSubrange(end...)
+            }
+        }
         let prose = proseFlags(lines)
         let hasGoogleFooter = lines.indices.contains { prose[$0] && trim(lines[$0]) == answerFooters[0] }
         if !isFullPage && !hasGoogleFooter {
@@ -58,7 +68,7 @@ enum FullTextImport {
                 if let sources = readSources(from: index + 1, in: lines, prose: prose, isFullPage: isFullPage) {
                     let body = formatAnswer(lines[start..<index], prose: prose, isFullPage: isFullPage,
                                             sourceNames: Set(sources.cards.map { $0[0] }))
-                    appendResponse(body, sourceCards: sources.cards, to: &turns)
+                    appendResponse(body, to: &turns)
                     index = sources.end
                     answerStart = nil
                     continue
@@ -75,16 +85,16 @@ enum FullTextImport {
             appendResponse(formatAnswer(lines[start...], prose: prose, isFullPage: isFullPage, sourceNames: []), to: &turns)
         }
         guard !turns.isEmpty else { throw WriterError.validation("取り込めるテキストが見つかりませんでした。") }
-        return Transcript(turns: turns)
+        return Transcript(turns: turns, isGoogleSearch: true)
     }
 
     private static func trim(_ source: String) -> String {
         source.trimmingCharacters(in: .whitespaces)
     }
 
-    private static func appendResponse(_ markdown: String, sourceCards: [[String]] = [], to turns: inout [Transcript.Turn]) {
-        if !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !sourceCards.isEmpty {
-            turns.append(.init(speaker: "ai", markdown: markdown, sourceCards: sourceCards))
+    private static func appendResponse(_ markdown: String, to turns: inout [Transcript.Turn]) {
+        if !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            turns.append(.init(speaker: "ai", markdown: markdown))
         }
     }
 
@@ -145,8 +155,6 @@ enum FullTextImport {
                let previous = output.lastIndex(where: { !trim($0).isEmpty }),
                trim(output[previous]).hasSuffix("。"),
                (sourceNames.contains(label) || count != nil) {
-                let suffix = count.map { " \($0)" } ?? ""
-                output[previous] = trim(output[previous]) + "（出典　\(label)\(suffix)）"
                 if count != nil { remaining.removeFirst() }
                 if output.last?.isEmpty == false { output.append("") }
                 continue
@@ -167,7 +175,7 @@ enum FullTextImport {
     }
 
     private static let userLabels = ["あなた", "ユーザー", "user", "you", "you said", "あなたの発言"]
-    private static let assistantLabels = ["assistant", "ai", "アシスタント", "chatgpt", "chatgpt said",
+    private static let assistantLabels = ["assistant", "ai", "アシスタント", "chatgpt", "chatgpt said", "chatgpt の発言", "chatgptの発言",
                                           "claude", "gemini", "model", "モデル", "google ai studio", "google ai モード"]
 
     static func role(for label: String, defaultAssistant: String) -> String? {
@@ -175,7 +183,7 @@ enum FullTextImport {
         if userLabels.contains(name) { return "user" }
         guard assistantLabels.contains(name) else { return nil }
         switch name {
-        case "chatgpt", "chatgpt said": return "assistant"
+        case "chatgpt", "chatgpt said", "chatgpt の発言", "chatgptの発言": return "assistant"
         case "google ai studio": return "model"
         case "claude", "gemini": return name
         default: return defaultAssistant

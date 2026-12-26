@@ -2,25 +2,100 @@ import Foundation
 import NotionWriterCore
 
 enum FullTextFormatting {
+    /// Read only the message subtrees from a whole-page ChatGPT paste. HTML
+    /// from the clipboard is parsed locally, never executed or fetched.
+    static func chatGPT(text: String, html: String) throws -> Transcript? {
+        guard html.contains("data-message-author-role"), let document = WebDocument(html: html, base: nil),
+              let nodes = try? document.root.nodes(forXPath: "descendant-or-self::*[@data-message-author-role='user' or @data-message-author-role='assistant']"),
+              nodes.count >= 2 else { return nil }
+        func compact(_ value: String) -> String {
+            value.filter { !$0.isWhitespace && $0 != "\u{200B}" && $0 != "\u{FFFC}" }
+        }
+        // The plain clipboard may be longer than the HTML. Never silently
+        // drop a tail or import text absent from the user's visible selection.
+        if let last = text.split(whereSeparator: \.isNewline).last(where: { !$0.allSatisfy(\.isWhitespace) }),
+           !compact(document.root.stringValue ?? "").contains(compact(String(last))) { return nil }
+        var remaining = compact(text)[...]
+        var turns: [Transcript.Turn] = []
+        for case let node as XMLElement in nodes {
+            try Task.checkCancellation()
+            guard let role = node.value("data-message-author-role") else { return nil }
+            let body = messageText(node).trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: #"\n[ \t\n]*\n"#, with: "\n\n", options: .regularExpression)
+            guard !body.isEmpty else { continue }
+            for line in body.split(whereSeparator: \.isNewline) {
+                let content = compact(String(line))
+                if content.isEmpty { continue }
+                guard let range = remaining.range(of: content) else { return nil }
+                remaining = remaining[range.upperBound...]
+            }
+            // Validate with the original words before dropping inline anchors.
+            removeLinks(in: node)
+            let cleaned = messageText(node).trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: #"\n[ \t\n]*\n"#, with: "\n\n", options: .regularExpression)
+            turns.append(.init(speaker: role, markdown: cleaned))
+        }
+        guard turns.first?.speaker == "user", turns.contains(where: { $0.speaker == "assistant" }) else { return nil }
+        return Transcript(turns: turns)
+    }
+
+    static func removeLinks(in root: XMLElement) {
+        let links = try? root.nodes(forXPath: ".//a[@href] | .//*[@role='link']")
+        for link in (links ?? []).reversed() { link.detach() }
+    }
+
+    private static func messageText(_ node: XMLNode, depth: Int = 0) -> String {
+        guard depth < 128 else { return "" }
+        guard let element = node as? XMLElement else { return node.kind == .text ? node.stringValue ?? "" : "" }
+        let tag = element.name ?? ""
+        let testID = element.value("data-testid") ?? ""
+        guard !["button", "img", "svg", "style", "script", "video", "iframe", "input", "aside", "nav", "canvas"].contains(tag),
+              element.attribute(forName: "hidden") == nil, element.value("aria-hidden") != "true",
+              !["button", "img", "toolbar"].contains(element.value("role") ?? ""),
+              !testID.contains("citation"), testID != "sources", testID != "web-search-source",
+              element.value("class")?.split(separator: " ").contains("sr-only") != true else { return "" }
+        if tag == "br" { return "\n" }
+        let children = (element.children ?? []).map { messageText($0, depth: depth + 1) }
+        if tag == "tr" {
+            let cells = children.compactMap { $0.webText }
+            return "\n" + cells.joined(separator: "　") + "\n"
+        }
+        let body = children.joined()
+        if tag == "pre" { return "\n~~~\n" + body + "\n~~~\n" }
+        return ["div", "p", "li", "h1", "h2", "h3", "h4", "h5", "h6", "section", "blockquote"].contains(tag)
+            ? "\n" + body + "\n" : body
+    }
+
     static func blocks(from html: String, base: URL?, transcript: Transcript, plain: [[String: Any]]) -> [[String: Any]] {
         guard let document = WebDocument(html: html, base: base),
               let body = document.root.firstElement(where: { $0.name == "body" }) else { return plain }
-        let rich = WebClip.parts(in: body, base: base).compactMap { part -> [String: Any]? in
-            switch part {
-            case .block(let block):
+        func readBlocks() -> [[String: Any]] {
+            WebClip.parts(in: body, base: base).compactMap { part -> [String: Any]? in
+                guard case .block(let block) = part else { return nil }
                 return block
-            case .image:
-                return nil
             }
         }
-        let aligned = speakerHeadings(in: rich, transcript: transcript)
+        let aligned = speakerHeadings(in: readBlocks(), transcript: transcript)
         let plainText = visibleText(plain)
         if !plainText.isEmpty, visibleText(aligned) == plainText, keepsStructure(of: plain, in: aligned) {
-            return aligned
+            removeLinks(in: body)
+            return speakerHeadings(in: readBlocks(), transcript: transcript)
         }
-        // Browser controls or a service-specific cleanup can make the visible streams differ.
-        // Keep the text parser's order and formatting, and restore links with a unique label.
-        return restoreLinks(to: plain, from: rich)
+        // Partial HTML must never replace the plain paste. Only remove labels
+        // which have a unique, unambiguous position in the visible text.
+        let labels = (try? body.nodes(forXPath: ".//a[@href] | .//*[@role='link']")) ?? []
+        guard !labels.isEmpty, labels.count <= 256 else { return plain }
+        let values = plain.map { unlinkedText(in: $0) }
+        let full = values.joined(separator: "\n")
+        let unique = Set(labels.compactMap { $0.stringValue?.webText }).filter { label in
+            guard let range = full.range(of: label), full[range.upperBound...].range(of: label) == nil else { return false }
+            return aligned.contains { text(in: $0) == label }
+        }
+        guard !unique.isEmpty else { return plain }
+        return zip(plain, values).map { block, value in
+            guard block["type"] as? String != "speaker", unique.contains(value) else { return block }
+            return WebClip.block("paragraph", runs: [])
+        }
     }
 
     private static func runs(in block: [String: Any]) -> [[String: Any]] {
@@ -28,7 +103,18 @@ enum FullTextFormatting {
         return content["rich_text"] as? [[String: Any]] ?? []
     }
 
-    private static func text(in block: [String: Any]) -> String {
+    static func unlinkedText(in block: [String: Any]) -> String {
+        unlinkedText(runs(in: block))
+    }
+
+    static func unlinkedText(_ runs: [[String: Any]]) -> String {
+        runs.compactMap { run -> String? in
+            guard let text = run["text"] as? [String: Any], text["link"] == nil else { return nil }
+            return text["content"] as? String
+        }.joined()
+    }
+
+    static func text(in block: [String: Any]) -> String {
         runs(in: block).compactMap { ($0["text"] as? [String: Any])?["content"] as? String }.joined()
     }
 
@@ -67,62 +153,7 @@ enum FullTextFormatting {
             let role = FullTextImport.role(for: name, defaultAssistant: turn.speaker)
             guard role == turn.speaker, let heading = turn.heading else { return block }
             index += 1
-            return (try? MarkdownBody.blocks("## " + heading))?.first ?? block
-        }
-    }
-
-    private static func restoreLinks(to plain: [[String: Any]], from rich: [[String: Any]]) -> [[String: Any]] {
-        var destinations: [String: Set<String>] = [:]
-        for block in rich {
-            for run in runs(in: block) {
-                guard let value = run["text"] as? [String: Any], let label = value["content"] as? String,
-                      label.count > 1, label.webText == label,
-                      let link = (value["link"] as? [String: String])?["url"] else { continue }
-                destinations[label, default: []].insert(link)
-            }
-        }
-        guard !destinations.isEmpty else { return plain }
-        let fullText = plain.map { text(in: $0) }.joined(separator: "\n")
-        let labels = destinations.keys.sorted { $0.count == $1.count ? $0 < $1 : $0.count > $1.count }
-        // Limit label matching on large full-page copies.
-        guard labels.count <= 256 else { return plain }
-        let links = labels.compactMap { label -> (String, String)? in
-            guard let values = destinations[label], values.count == 1, let url = values.first,
-                  let first = fullText.range(of: label, options: .literal),
-                  fullText.range(of: label, options: .literal, range: first.upperBound..<fullText.endIndex) == nil else { return nil }
-            return (label, url)
-        }
-        guard !links.isEmpty else { return plain }
-        return plain.map { block in
-            guard let kind = block["type"] as? String, kind != "code",
-                  var content = block[kind] as? [String: Any], !runs(in: block).isEmpty else { return block }
-            content["rich_text"] = runs(in: block).flatMap { run -> [[String: Any]] in
-                guard let value = run["text"] as? [String: Any],
-                      value["link"] == nil, (run["annotations"] as? [String: Bool])?["code"] != true else { return [run] }
-                var fragments = [run]
-                for (label, url) in links {
-                    fragments = fragments.flatMap { fragment -> [[String: Any]] in
-                        guard let data = fragment["text"] as? [String: Any], data["link"] == nil,
-                              let string = data["content"] as? String,
-                              let match = string.range(of: label, options: .literal) else { return [fragment] }
-                        func piece(_ value: Substring, link: String? = nil) -> [String: Any]? {
-                            guard !value.isEmpty else { return nil }
-                            var piece = data
-                            piece["content"] = String(value)
-                            piece["link"] = link.map { ["url": $0] }
-                            var next = fragment
-                            next["text"] = piece
-                            return next
-                        }
-                        return [piece(string[..<match.lowerBound]), piece(string[match], link: url),
-                                piece(string[match.upperBound...])].compactMap { $0 }
-                    }
-                }
-                return fragments
-            }
-            var result = block
-            result[kind] = content
-            return result
+            return Transcript.speaker(heading)
         }
     }
 }

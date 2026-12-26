@@ -545,9 +545,6 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
                 title.append(NSAttributedString(string: "\u{00a0}" + option.name + "\u{00a0}", attributes: badge))
                 title.append(NSAttributedString(string: "  ", attributes: normal))
             }
-            let separator = "  ·  "
-            let details = summary.tags.isEmpty && summary.urls.isEmpty ? summary.text : summary.urls.joined(separator: separator)
-            title.append(NSAttributedString(string: details, attributes: normal))
             button.attributedTitle = title
             button.cell?.lineBreakMode = .byTruncatingTail
             button.tag = row

@@ -1,153 +1,396 @@
 import AppKit
+import NotionWriterCore
 
-@MainActor final class FullTextPrompt {
-    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 484, height: 305),
-                                styleMask: [.titled], backing: .buffered, defer: false)
+@MainActor final class FullTextPrompt: NSObject, NSTextViewDelegate {
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 610, height: 492),
+                                styleMask: [.titled, .resizable], backing: .buffered, defer: false)
     private let scroll = NSScrollView()
     private let instruction = NSTextField(wrappingLabelWithString: "")
     private let feedback = NSTextField(wrappingLabelWithString: "")
     private let input = FullTextInput()
+    private let preview = NSTextView()
     private let cancel = NSButton()
     private let confirm = NSButton()
+    private let back = NSButton()
     private let browserButton = NSButton()
-    private let fileButton = NSButton()
+    private let safariButton = NSButton()
     private let sourceActions = NSStackView()
     private var browserURL: URL?
-    private var fileSelection: (() -> Void)?
-    private var onImport: ((String, String?, URL?) async -> String?)?
+    private var onImport: ((ConversationImport.Source) async -> String?)?
+    private var prepared: ConversationImport.Prepared?
+    private var preparing: Task<Void, Never>?
     private var importing = false
+    var readConversation: (URL?) throws -> SafariConversation = SafariConversation.capture
 
-    init() {
-        panel.title = "全文を取り込む"
-        instruction.textColor = .secondaryLabelColor
+    private let launcher = NSView()
+    private let editor = NSView()
+    private let primary = NSButton()
+    private let pasteButton = NSButton()
+    private let hint = NSTextField(wrappingLabelWithString: "")
+    private var atStart: Bool { panel.contentView === launcher }
+    var clipboard: () -> NSPasteboard = { .general }
+
+    private func buildLauncher() {
+        primary.title = "選択中のタブを取得"
+        primary.target = self
+        primary.action = #selector(fetchSafari)
+        primary.bezelStyle = .rounded
+        primary.controlSize = .large
+        primary.font = .systemFont(ofSize: 16, weight: .semibold)
+        primary.image = NSImage(systemSymbolName: "safari", accessibilityDescription: nil)
+        primary.toolTip = "Safariの手前のウインドウで選択中のタブを読み取ります"
+        primary.imagePosition = .imageLeading
+        primary.imageHugsTitle = true
+        primary.keyEquivalent = "\r"
+        primary.bezelColor = .controlAccentColor
+        hint.textColor = .secondaryLabelColor
+        hint.font = .systemFont(ofSize: 12)
+        hint.alignment = .center
+        hint.preferredMaxLayoutWidth = 354
+        let label = NSMutableAttributedString(string: "全文貼り付け", attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .medium)])
+        label.append(NSAttributedString(string: "   ⌘V", attributes: [.font: NSFont.systemFont(ofSize: 12),
+                                                                .foregroundColor: NSColor.secondaryLabelColor]))
+        pasteButton.attributedTitle = label
+        pasteButton.setAccessibilityLabel("全文貼り付け")
+        pasteButton.bezelStyle = .rounded
+        pasteButton.target = self
+        pasteButton.action = #selector(pasteFromClipboard)
+        pasteButton.image = NSImage(systemSymbolName: "doc.on.clipboard", accessibilityDescription: nil)
+        pasteButton.imagePosition = .imageLeading
+        pasteButton.keyEquivalent = "v"
+        pasteButton.keyEquivalentModifierMask = [.command]
+        pasteButton.toolTip = "コピーした対話や共有URLを貼り付けます（⌘V）"
+        let close = NSButton(title: "キャンセル", target: self, action: #selector(cancelImport))
+        close.keyEquivalent = "\u{1B}"
+        let row = NSStackView(views: [pasteButton, NSView(), close])
+        row.spacing = 8
+        let stack = NSStackView(views: [primary, hint, row])
+        stack.orientation = .vertical
+        stack.spacing = 9
+        stack.setCustomSpacing(18, after: hint)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        launcher.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: launcher.topAnchor, constant: 20),
+            stack.leadingAnchor.constraint(equalTo: launcher.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: launcher.trailingAnchor, constant: -20),
+            primary.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            hint.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor)
+        ])
+    }
+
+    private func showLauncher() {
+        prepared = nil
+        preview.string = ""
+        panel.initialFirstResponder = primary
+        panel.contentMinSize = .zero
+        panel.contentView = launcher
+        setBusy(false)
+        message("正式対応：Gemini・Google AI Studio・ChatGPT")
+        panel.makeFirstResponder(primary)
+    }
+
+    private func expand() {
+        guard atStart else { return }
+        panel.contentView = editor
+        panel.setContentSize(NSSize(width: 610, height: 492))
+        panel.contentMinSize = NSSize(width: 510, height: 360)
+    }
+
+    @objc private func pasteFromClipboard() {
+        guard atStart, preparing == nil, !importing else { return }
+        let board = clipboard()
+        guard board.availableType(from: [.string]) != nil else {
+            message("コピーした文章がありません。本文をコピーしてから貼り付けてください。")
+            return
+        }
+        showInput()
+        input.selectAll(nil)
+        if !input.readSelection(from: board, type: .string) {
+            message("貼り付けられませんでした。もう一度コピーしてください。")
+        }
+    }
+
+    override init() {
+        super.init()
+        panel.title = "対話を取り込む"
+        buildLauncher()
+        panel.appearance = NSAppearance(named: .aqua)
+        instruction.font = .systemFont(ofSize: 14, weight: .medium)
         feedback.textColor = .secondaryLabelColor
+        feedback.font = .systemFont(ofSize: 12)
         feedback.isHidden = true
         scroll.borderType = .bezelBorder
         scroll.hasVerticalScroller = true
-        input.frame = NSRect(x: 0, y: 0, width: 444, height: 180)
-        input.minSize = NSSize(width: 0, height: 160)
-        input.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        scroll.documentView = input
-        input.isVerticallyResizable = true
-        input.autoresizingMask = [.width]
-        input.textContainer?.widthTracksTextView = true
+        scroll.autohidesScrollers = true
+        for field in [input, preview] {
+            field.frame = NSRect(x: 0, y: 0, width: 540, height: 180)
+            field.minSize = NSSize(width: 0, height: 140)
+            field.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+            field.isVerticallyResizable = true
+            field.autoresizingMask = [.width]
+            field.textContainer?.widthTracksTextView = true
+            field.font = .systemFont(ofSize: 14)
+            field.textContainerInset = NSSize(width: 12, height: 10)
+        }
         input.isRichText = false
         input.allowsUndo = true
+        input.delegate = self
         input.isAutomaticQuoteSubstitutionEnabled = false
         input.isAutomaticTextReplacementEnabled = false
-        input.font = .systemFont(ofSize: 14)
-        input.textContainerInset = NSSize(width: 7, height: 7)
-        input.setAccessibilityLabel("コピーした内容")
+        input.setAccessibilityLabel("コピーした内容、または対話のURL")
+        input.wholePaste = { [weak self] in self?.didPaste() }
+        preview.isEditable = false
+        preview.setAccessibilityLabel("取り込みプレビュー")
+        scroll.documentView = input
 
-        cancel.title = "キャンセル"
-        cancel.target = self
-        cancel.action = #selector(cancelImport)
+        func configure(_ button: NSButton, _ title: String, _ action: Selector, _ symbol: String? = nil) {
+            button.title = title
+            button.target = self
+            button.action = action
+            button.bezelStyle = .rounded
+            if let symbol {
+                button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                button.imagePosition = .imageLeading
+            }
+        }
+        configure(cancel, "キャンセル", #selector(cancelImport))
         cancel.keyEquivalent = "\u{1B}"
-        confirm.title = "取り込む"
-        confirm.target = self
-        confirm.action = #selector(confirmImport)
+        configure(confirm, "プレビュー", #selector(confirmImport))
         confirm.keyEquivalent = "\r"
         confirm.keyEquivalentModifierMask = [.command]
-        let buttons = NSStackView(views: [cancel, confirm])
-        buttons.spacing = 8
-        browserButton.title = "ブラウザで開く"
-        browserButton.target = self
-        browserButton.action = #selector(openBrowser)
-        fileButton.title = "保存ファイルを選ぶ"
-        fileButton.target = self
-        fileButton.action = #selector(chooseFile)
+        configure(back, "戻る", #selector(goBack), "chevron.backward")
+        configure(browserButton, "ブラウザで開く", #selector(openBrowser))
+        configure(safariButton, "選択中のタブを取得", #selector(fetchSafari), "safari")
+        safariButton.toolTip = "Gemini・Google AI Studio・ChatGPTの選択中のタブを読み取ります"
         sourceActions.orientation = .horizontal
-        sourceActions.addArrangedSubview(browserButton)
-        sourceActions.addArrangedSubview(fileButton)
+        [safariButton, browserButton].forEach { sourceActions.addArrangedSubview($0) }
         sourceActions.spacing = 8
+        let spacer = NSView()
+        let buttons = NSStackView(views: [back, spacer, cancel, confirm])
+        buttons.spacing = 8
         let stack = NSStackView(views: [instruction, sourceActions, scroll, feedback, buttons])
         stack.orientation = .vertical
-        stack.alignment = .trailing
-        stack.spacing = 14
+        stack.alignment = .leading
+        stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        guard let view = panel.contentView else { return }
+        let view = editor
         view.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 20),
-            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -18),
+            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -16),
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
             instruction.widthAnchor.constraint(equalTo: stack.widthAnchor),
             feedback.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            sourceActions.leadingAnchor.constraint(equalTo: stack.leadingAnchor),
+            buttons.widthAnchor.constraint(equalTo: stack.widthAnchor),
             scroll.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 160)
+            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 140)
         ])
-        panel.initialFirstResponder = input
     }
 
-    func show(in window: NSWindow, url: URL? = nil, chooseFile: (() -> Void)? = nil,
-              onImport: @escaping (String, String?, URL?) async -> String?) {
+    func show(in window: NSWindow,
+              onImport: @escaping (ConversationImport.Source) async -> String?) {
+        self.onImport = onImport
+        resetField()
+        showLauncher()
+        window.beginSheet(panel) { [weak self] _ in
+            guard let self else { return }
+            self.preparing?.cancel()
+            self.preparing = nil
+            self.prepared = nil
+            self.resetField()
+            self.preview.string = ""
+            self.browserURL = nil
+            self.onImport = nil
+        }
+    }
+
+    private func resetField() {
         input.string = ""
         input.clipboardFormatting = nil
         input.undoManager?.removeAllActions(withTarget: input)
-        feedback.isHidden = true
-        self.onImport = onImport
-        browserURL = url
-        fileSelection = chooseFile
-        instruction.stringValue = url == nil ? "コピーした内容を貼り付けてください。"
-            : "ブラウザで対話をコピーし、ここに貼り付けてください。"
-        sourceActions.isHidden = url == nil
-        fileButton.isHidden = chooseFile == nil
-        window.beginSheet(panel) { [weak self] result in
-            guard let self else { return }
-            self.input.string = ""
-            self.input.clipboardFormatting = nil
-            self.onImport = nil
-            let selectFile = self.fileSelection
-            self.fileSelection = nil
-            self.browserURL = nil
-            if result == .continue { selectFile?() }
-        }
+    }
+
+    private var typedURL: URL? {
+        guard browserURL == nil, input.string.utf8.count < 8192,
+              let url = PagePayload.bookmarkURL(input.string.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (try? ConversationLink(url)) != nil else { return nil }
+        return url
+    }
+
+    private func showInput() {
+        expand()
+        prepared = nil
+        preview.string = ""
+        scroll.documentView = input
+        browserButton.isHidden = browserURL == nil
+        back.isHidden = false
+        back.title = browserURL == nil ? "戻る" : "URLに戻る"
+        instruction.stringValue = browserURL == nil ? "対話の全文や共有URLを貼り付け　⌘V" : "この対話をSafariで開くか、コピーした本文を貼り付けてください"
+        setBusy(false)
+        updateInput()
         panel.makeFirstResponder(input)
+    }
+
+    func textDidChange(_ notification: Notification) {
+        if !importing && prepared == nil && preparing == nil { updateInput() }
+    }
+
+    private func updateInput() {
+        let link = (browserURL ?? typedURL).flatMap { try? ConversationLink($0) }
+        sourceActions.isHidden = link == nil
+        let available = input.string.isEmpty || typedURL != nil
+        safariButton.isEnabled = available
+        confirm.title = typedURL == nil ? "プレビュー" : "URLから取得"
+        if let url = browserURL {
+            message("元の対話　" + (url.host ?? ""))
+        } else if let link {
+            switch link {
+            case .chatGPTShared: message("ChatGPTの公開共有ページから取得します。")
+            default:
+                confirm.title = "本文を貼り付ける"
+                message("Safariでこの対話を開いて「選択中のタブを取得」を押すか、次の画面で本文を貼り付けてください。")
+            }
+        } else {
+            message("Google 検索のAI モードは、ページ全体を ⌘A → ⌘C でコピーできます。")
+        }
+    }
+
+    private func message(_ text: String) {
+        if atStart {
+            hint.stringValue = text
+            let size = NSSize(width: 400, height: 126 + ceil(hint.intrinsicContentSize.height))
+            panel.contentMinSize = .zero
+            panel.setContentSize(size)
+            panel.contentMinSize = size
+            return
+        }
+        feedback.stringValue = text
+        feedback.isHidden = text.isEmpty
+    }
+
+    private func didPaste() {
+        guard typedURL == nil, !input.string.isEmpty, preparing == nil, !importing else { return }
+        preparePaste()
+    }
+
+    private func preparePaste() {
+        let text = input.string
+        let formatting = input.clipboardFormatting.flatMap { $0.text == text ? $0 : nil }
+        prepare(.fullText(text, sourceURL: browserURL, html: formatting?.html, base: formatting?.base))
+    }
+
+    private func prepare(_ source: ConversationImport.Source, detail: String? = nil) {
+        setBusy(true)
+        message("内容を確認しています…")
+        preparing = Task { [weak self] in
+            do {
+                let result = try await ConversationImport.prepare(source)
+                guard let self, !Task.isCancelled, panel.sheetParent != nil else { return }
+                preparing = nil
+                expand()
+                prepared = result
+                preview.textStorage?.setAttributedString(MarkdownPreview.render(result.blocks, font: .systemFont(ofSize: 14), transcript: true))
+                scroll.documentView = preview
+                preview.setSelectedRange(NSRange(location: 0, length: 0))
+                preview.scrollToBeginningOfDocument(nil)
+                sourceActions.isHidden = true
+                instruction.stringValue = "取り込みプレビュー"
+                message(detail ?? result.summary)
+                back.title = input.string.isEmpty || typedURL != nil ? "戻る" : "原文に戻る"
+                back.isHidden = false
+                confirm.title = "本文に追加"
+                setBusy(false)
+                panel.makeFirstResponder(preview)
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                preparing = nil
+                if atStart { setBusy(false) } else { showInput() }
+                if let url = typedURL { bindURL(url) }
+                message(error.localizedDescription)
+            }
+        }
+    }
+
+    private func bindURL(_ url: URL) {
+        browserURL = url
+        resetField()
+        showInput()
+    }
+
+    @objc private func fetchSafari() {
+        guard !importing, preparing == nil, !input.hasMarkedText(), input.string.isEmpty || typedURL != nil else { return }
+        message("Safariの対話を読み取り中…")
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        do {
+            let capture = try readConversation(browserURL ?? typedURL)
+            prepare(.safari(capture), detail: capture.summary)
+        } catch { message(error.localizedDescription) }
     }
 
     @objc private func openBrowser() {
         if let browserURL { NSWorkspace.shared.open(browserURL) }
     }
-    @objc private func chooseFile() {
-        if !importing { panel.sheetParent?.endSheet(panel, returnCode: .continue) }
-    }
-    @objc private func cancelImport() {
-        if !importing { panel.sheetParent?.endSheet(panel, returnCode: .cancel) }
-    }
-    @objc private func confirmImport() {
-        guard !importing, !input.hasMarkedText(), let onImport, let parent = panel.sheetParent else { return }
-        let text = input.string
-        let formatting = input.clipboardFormatting.flatMap { $0.text == text ? $0 : nil }
-        setImporting(true)
-        feedback.isHidden = true
-        Task {
-            let error = await onImport(text, formatting?.html, formatting?.base)
-            setImporting(false)
-            if let error {
-                feedback.stringValue = error
-                feedback.isHidden = false
-                panel.makeFirstResponder(input)
-            } else {
-                parent.endSheet(panel, returnCode: .OK)
-            }
+
+    @objc private func goBack() {
+        if browserURL == nil && input.string.isEmpty {
+            showLauncher()
+        } else if prepared != nil {
+            showInput()
+        } else if let url = browserURL, input.string.isEmpty {
+            browserURL = nil
+            input.string = url.absoluteString
+            showInput()
+            input.selectAll(nil)
+        } else {
+            message("入力した文章を保護するため、欄を空にしてから戻ってください。")
         }
     }
 
-    private func setImporting(_ value: Bool) {
-        importing = value
+    @objc private func cancelImport() {
+        guard !importing else { return }
+        preparing?.cancel()
+        panel.sheetParent?.endSheet(panel, returnCode: .cancel)
+    }
+
+    @objc private func confirmImport() {
+        guard !importing, preparing == nil, !input.hasMarkedText(), let onImport, let parent = panel.sheetParent else { return }
+        guard let prepared else {
+            guard let url = typedURL, let link = try? ConversationLink(url) else { preparePaste(); return }
+            switch link {
+            case .chatGPTShared: prepare(.url(url))
+            case .chatGPTPrivate, .gemini, .aiStudio: bindURL(url)
+            }
+            return
+        }
+        importing = true
+        setBusy(true)
+        Task {
+            let error = await onImport(.prepared(prepared))
+            importing = false
+            setBusy(false)
+            if let error { message(error) }
+            else { parent.endSheet(panel, returnCode: .OK) }
+        }
+    }
+
+    private func setBusy(_ value: Bool) {
+        [primary, pasteButton].forEach { $0.isEnabled = !value }
         input.isEditable = !value
         confirm.isEnabled = !value
-        confirm.title = value ? "取り込み中…" : "取り込む"
-        cancel.isEnabled = !value
-        fileButton.isEnabled = !value
+        cancel.isEnabled = !importing
+        back.isEnabled = !value
+        sourceActions.arrangedSubviews.compactMap { $0 as? NSButton }.forEach { $0.isEnabled = !value }
     }
 }
 
 /// Keep the HTML from a whole-field paste while its visible text still matches.
 /// Edits and partial pastes make the text in the field authoritative.
 private final class FullTextInput: NSTextView {
+    var wholePaste: (() -> Void)?
     var clipboardFormatting: (text: String, html: String, base: URL?)?
 
     override func readSelection(from clipboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
@@ -161,6 +404,7 @@ private final class FullTextInput: NSTextView {
         } else {
             clipboardFormatting = nil
         }
+        if replacesAll { wholePaste?() }
         return true
     }
 }
