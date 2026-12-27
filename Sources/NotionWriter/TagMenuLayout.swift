@@ -25,6 +25,7 @@ final class TagOptionsPanel: NSPanel {
         return super.performKeyEquivalent(with: event)
     }
     override func sendEvent(_ event: NSEvent) {
+        if (parent as? WriterPanel)?.handlePropertyEscape(event, responder: firstResponder) == true { return }
         if event.type == .keyDown,
            (parent as? WriterPanel)?.performClearShortcut(event, responder: firstResponder) == true { return }
         super.sendEvent(event)
