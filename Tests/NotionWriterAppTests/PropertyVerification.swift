@@ -218,3 +218,67 @@ private func verifyCandidateHover(_ picker: TagRow) throws {
     candidate.mouseExited(with: try pointerEvent(.mouseExited))
     try require(!candidate.isHovered, "Candidate stayed highlighted after the cursor left")
 }
+
+@MainActor
+func verifyFixedPropertyList(root: URL) throws {
+    let state = try AppVerification.state(root: root.appendingPathComponent("fixed-properties"))
+    let options = (0..<42).map { TagOption(id: "t\($0)", name: "候補 \($0)") }
+    func schema(_ count: Int) -> Schema {
+        let tags = (0..<count).map {
+            WriterProperty(id: "p\($0)", name: "分類 \($0)", type: "multi_select", options: options)
+        }
+        return Schema(databaseID: "demo", dataSourceID: "demo", databaseName: "検証",
+                      properties: tags + [WriterProperty(id: "url", name: "URL", type: "url")])
+    }
+    state.schema = schema(9)
+    state.display = DisplayPreferences()
+    state.draft.title = String(repeating: "長い入力の折り返しと行間を確認します。\n", count: 100)
+    state.draft.tags = ["p8": ["t3"]]
+    state.draft.body = String(repeating: "本文の段落\n", count: 150)
+    let draft = state.draft
+    let writer = WriterWindow(state: state)
+    let panel = writer.window!
+    panel.makeKeyAndOrderFront(nil)
+    defer { panel.orderOut(nil) }
+    writer.toggleTabs()
+    func verifyVisibleRows() throws {
+        writer.fitContent()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let rows = writer.properties.arrangedSubviews.filter { !$0.isHidden }
+        try require(writer.properties.enclosingScrollView == nil && !rows.isEmpty, "List can scroll or has no rows")
+        try require(rows.allSatisfy { $0.visibleRect.height >= $0.frame.height - 1 &&
+                    abs($0.frame.height - 24 * state.display.scale) < 1.1 }, "Clipped or crowded properties")
+        try require(writer.rootStack.frame.minY >= writer.tabBar.frame.maxY - 1,
+                    "Controls overlap the tab strip")
+        if (panel.screen?.visibleFrame.height ?? 0) > 900 && state.visibleSchema.tags.count == 9 {
+            try require(rows.count == 11 && writer.propertyPages.isHidden, "Ordinary list should fit on one page")
+        }
+    }
+    try verifyVisibleRows()
+    let initialFrame = writer.properties.convert(writer.properties.bounds, to: nil)
+    writer.titleEditor.scrollRangeToVisible(NSRange(location: 0, length: 0))
+    writer.titleEditor.scrollRangeToVisible(NSRange(location: draft.title.utf16.count, length: 0))
+    try require(initialFrame == writer.properties.convert(writer.properties.bounds, to: nil),
+                "Title scrolling moved properties")
+    writer.toggleBody()
+    try verifyVisibleRows()
+    writer.focusProperty(9)
+    let picker = writer.tagRows[8]
+    try require(picker.optionsPanel.isVisible && picker.table.numberOfRows == 42 &&
+                picker.scroll.hasVerticalScroller, "Inner tag picker lost scrolling")
+    picker.collapse()
+    state.schema = schema(60)
+    writer.update()
+    try verifyVisibleRows()
+    try require(!writer.propertyPages.isHidden && writer.propertyPages.numberOfItems > 1, "Missing overflow menu")
+    writer.propertyPages.selectItem(at: writer.propertyPages.numberOfItems - 1)
+    writer.propertyPages.sendAction(writer.propertyPages.action, to: writer.propertyPages.target)
+    try verifyVisibleRows()
+    try require(writer.urlFields[0].window == panel && !writer.urlFields[0].isHiddenOrHasHiddenAncestor,
+                "Final URL field unreachable")
+    writer.focusProperty(0)
+    try require(writer.propertyPages.indexOfSelectedItem == 0 && state.draft == draft,
+                "Keyboard navigation lost the first page or changed draft")
+    (writer.properties.arrangedSubviews.first as? TagRow)?.collapse()
+    print("PASS: fixed properties, 11-row long draft, body, tabs, scrolling picker and 62-row pagination")
+}

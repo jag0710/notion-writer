@@ -14,7 +14,7 @@ struct DisplayPreferences: Codable, Equatable {
     // The former 120% appearance is the new 100% baseline.
     var sizeBaselineVersion: Int = 2
     var scale: CGFloat { 1.2 * CGFloat(overallPercent / 100) }
-    var propertyRowHeight: CGFloat { max(21, CGFloat(propertySize + 9)) * scale }
+    var propertyRowHeight: CGFloat { max(24, CGFloat(propertySize + 12)) * scale }
     func writerWidth(available: CGFloat) -> CGFloat { min(1078 * scale, available - 48) }
 
     var scaledTitleLineSpacing: CGFloat { CGFloat(titleLineSpacing) * scale }

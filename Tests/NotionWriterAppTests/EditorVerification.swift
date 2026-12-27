@@ -81,7 +81,7 @@ extension AppVerification {
         defer { defaults.removePersistentDomain(forName: domain) }
         let initial = DisplayPreferences.load(from: defaults)
         try require(initial.titleSize == 18 && initial.overallPercent == 115 && initial.bodySize == 15 &&
-                    initial.propertySize == 12 && initial.propertyRowHeight == 21 * initial.scale &&
+                    initial.propertySize == 12 && initial.propertyRowHeight == 24 * initial.scale &&
                     initial.writerWidth(available: 2000) == 1078 * initial.scale &&
                     initial.writerWidth(available: 1280) == 1232, "Incorrect defaults or screen limit")
         var customized = initial
