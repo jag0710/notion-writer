@@ -2,6 +2,53 @@ import AppKit
 import NotionWriterCore
 
 extension AppVerification {
+    @MainActor static func verifyTabWindowPosition(root: URL) throws {
+        let domain = "NotionWriterPosition." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: domain)!
+        defer { prefs.removePersistentDomain(forName: domain) }
+        let state = try Self.state(root: root.appendingPathComponent("tab-position"), preferences: prefs)
+        let writer = WriterWindow(state: state)
+        state.updated = { [weak writer] in writer?.update() }
+        let panel = writer.window!
+        panel.makeKeyAndOrderFront(nil)
+        defer { panel.orderOut(nil) }
+        let visible = panel.screen!.visibleFrame
+        func checkPosition(_ action: String) throws {
+            let frame = panel.frame
+            let target = visible.midY + visible.height * 0.08
+            let center = min(target, visible.maxY - 20 - frame.height / 2)
+            try require(abs(frame.midY - center) <= 1 && abs(frame.midX - visible.midX) <= 1,
+                        "Tab position after \(action): got \(frame.midY), expected \(center)")
+        }
+
+        writer.titleEditor.insertText(String(repeating: "長いメモです。\n", count: 180),
+                                      replacementRange: NSRange(location: 0, length: 0))
+        try require(abs(panel.frame.height - (visible.height - 40)) <= 2, "Long tab should fill available height")
+        writer.newTab() // Also reveals the hidden tab bar.
+        try checkPosition("new tab")
+        writer.switchTab(0)
+        try checkPosition("long tab")
+        writer.switchTab(1)
+        try checkPosition("empty tab")
+        let top = panel.frame.maxY
+        writer.titleEditor.insertText("短いメモ\n二行目\n三行目", replacementRange: NSRange(location: 0, length: 0))
+        try require(abs(panel.frame.maxY - top) <= 1, "Typing moved the top edge")
+        writer.switchTab(0)
+        writer.closeTab()
+        try checkPosition("close long tab")
+
+        var display = state.display
+        display.fixedPosition = false
+        state.setDisplay(display)
+        panel.setFrameTopLeftPoint(NSPoint(x: panel.frame.minX, y: visible.maxY - 55))
+        let freeTop = panel.frame.maxY
+        writer.newTab()
+        try require(abs(panel.frame.maxY - freeTop) <= 1, "Free placement changed on tab creation")
+        writer.switchTab(0)
+        try require(abs(panel.frame.maxY - freeTop) <= 1, "Free placement changed on tab switch")
+        print("PASS: tab window position, long/empty/short tabs, new, close, typing and free placement")
+    }
+
     @MainActor static func verifyTabs(root: URL) async throws {
         let location = root.appendingPathComponent("tabs")
         let target = TestDestination.target

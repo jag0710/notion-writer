@@ -600,10 +600,15 @@ final class WriterPanel: NSPanel {
         propertyPickers.forEach { $0.collapse() }
         window?.makeFirstResponder(titleEditor)
         do {
+            let previousTab = state.selectedTabID
             try change()
             tabBar.isHidden = false
             tabBar.revealSelection()
             update()
+            // The change callback can run before the tab bar contributes to the final height.
+            if state.display.fixedPosition && previousTab != state.selectedTabID {
+                positionAtFixedLocation()
+            }
         } catch { showError(error) }
     }
 
