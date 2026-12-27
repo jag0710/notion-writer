@@ -12,6 +12,12 @@ import NotionWriterCore
     var schema: Schema?
     private var workspace: DraftTabs
     var tabs: [DraftTabs.Tab] { workspace.tabs }
+    var occupiedCount: Int { tabs.filter { !$0.draft.isEmpty }.count }
+    var vacantCount: Int { workspace.vacant.count }
+    var overflowCount: Int { workspace.overflow.count }
+    var canClearAll: Bool {
+        canChangeTabs && occupiedCount > 0 && !tabs.contains { $0.draft.submissionPending }
+    }
     var selectedIndex: Int { workspace.selection }
     var selectedTabID: UUID { tabs[selectedIndex].id }
     var propertiesExpanded: Bool {
@@ -160,10 +166,17 @@ import NotionWriterCore
         updated?()
     }
 
-    func newTab() throws {
+    func selectEmptyTab() throws {
         guard canChangeTabs else { return }
+        guard let index = workspace.vacant.first else { NSSound.beep(); return }
+        try selectTab(index)
+    }
+
+    func restoreOverflow() throws {
+        guard canChangeTabs, let index = workspace.vacant.first, !workspace.overflow.isEmpty else { return }
         var next = workspace
-        next.append(Draft())
+        next.tabs[index] = next.overflow.removeFirst()
+        next.selection = index
         try commitTabs(next)
     }
 
@@ -185,30 +198,49 @@ import NotionWriterCore
         try commitTabs(next)
     }
 
-    func closeTab(_ index: Int) throws {
-        guard canChangeTabs, tabs.indices.contains(index), !tabs[index].draft.submissionPending else { return }
+    @discardableResult
+    func clearAllTabs() throws -> UUID? {
+        guard canClearAll else { return nil }
+        let record = SendRecord(id: UUID(), destination: activeDestination, attemptedAt: Date(),
+                                draft: Draft(), result: .cleared, clearedTabs: tabs)
+        try saveRecord(record)
+        historyFeedback = nil
         var next = workspace
-        try archive(tabs[index].draft, as: .closed)
-        next.remove(index)
+        next.tabs = DraftTabs().tabs
         try commitTabs(next)
+        return record.id
     }
 
     func canRestore(_ record: SendRecord) -> Bool {
-        canChangeTabs && record.isLocalCopy && (record.destination == nil || record.destination?.connection == connection)
+        canChangeTabs && vacantCount > 0 && record.isLocalCopy &&
+            (record.destination == nil || record.destination?.connection == connection)
     }
 
-    func restore(_ id: UUID) throws {
+    func restore(_ id: UUID, slot: Int? = nil) throws {
         guard let record = recentSends.first(where: { $0.id == id }), canRestore(record) else { return }
-        var copy = record.draft
-        copy.submissionID = nil
-        copy.pendingPageID = nil
-        copy.submissionPending = false
-        if record.destination == nil && connection != nil {
-            copy.tags = [:]
-            copy.urls = [:]
-        }
         var next = workspace
-        next.append(copy)
+        let free = workspace.vacant
+        let sources = record.clearedTabs ?? [DraftTabs.Tab(record.draft)]
+        let indices = sources.indices.filter { !sources[$0].draft.isEmpty && (slot == nil || slot == $0) }
+        guard !indices.isEmpty else { return }
+        guard indices.count <= free.count else {
+            throw WriterError.validation("空きタブが足りません。復元する下書きを1件選んでください。")
+        }
+        let useOriginalSlots = record.clearedTabs != nil && indices.allSatisfy(free.contains)
+        let targets = useOriginalSlots ? indices : Array(free.prefix(indices.count))
+        for (source, target) in zip(indices, targets) {
+            var copy = sources[source].draft
+            copy.submissionID = nil
+            copy.pendingPageID = nil
+            copy.submissionPending = false
+            if record.destination == nil && connection != nil {
+                copy.tags = [:]
+                copy.urls = [:]
+            }
+            next.tabs[target] = DraftTabs.Tab(copy)
+            next.tabs[target].propertiesExpanded = sources[source].propertiesExpanded
+        }
+        if !targets.contains(next.selection) { next.selection = targets[0] }
         try commitTabs(next)
     }
 
@@ -270,8 +302,12 @@ import NotionWriterCore
             next = workspace
         } else if let existing = try store.read(DraftTabs.self, name: destinationDraftName) {
             next = existing
-        } else if connection == nil && !tabs.contains(where: { $0.draft.submissionPending }) {
+        } else if connection == nil && !(tabs + workspace.overflow).contains(where: { $0.draft.submissionPending }) {
             next = workspace
+            for index in next.overflow.indices {
+                next.overflow[index].draft.tags = [:]
+                next.overflow[index].draft.urls = [:]
+            }
             for index in next.tabs.indices {
                 next.tabs[index].draft.tags = [:]
                 next.tabs[index].draft.urls = [:]

@@ -241,7 +241,6 @@ func verifyFixedPropertyList(root: URL) throws {
     let panel = writer.window!
     panel.makeKeyAndOrderFront(nil)
     defer { panel.orderOut(nil) }
-    writer.toggleTabs()
     writer.propertiesButton.performClick(nil)
     func verifyVisibleRows() throws {
         writer.fitContent()

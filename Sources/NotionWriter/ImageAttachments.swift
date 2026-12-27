@@ -62,9 +62,12 @@ enum ImageAttachments {
         }
         let history = try LocalStore(root: root).read([SendRecord].self, name: SendRecord.filename) ?? []
         var retained = Set(history.flatMap { $0.draft.images.map(\.localFile) })
+        for record in history {
+            for tab in record.clearedTabs ?? [] { retained.formUnion(tab.draft.images.map(\.localFile)) }
+        }
         for file in draftFiles {
             let drafts = try JSONDecoder().decode(DraftTabs.self, from: Data(contentsOf: file))
-            for tab in drafts.tabs { retained.formUnion(tab.draft.images.map(\.localFile)) }
+            for tab in drafts.tabs + drafts.overflow { retained.formUnion(tab.draft.images.map(\.localFile)) }
         }
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey]
         let cutoff = now.addingTimeInterval(-7 * 24 * 60 * 60)
