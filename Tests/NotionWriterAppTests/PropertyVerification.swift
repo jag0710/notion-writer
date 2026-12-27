@@ -251,6 +251,10 @@ func verifyFixedPropertyList(root: URL) throws {
                     abs($0.frame.height - 24 * state.display.scale) < 1.1 }, "Clipped or crowded properties")
         try require(writer.rootStack.frame.minY >= writer.tabBar.frame.maxY - 1,
                     "Controls overlap the tab strip")
+        if let screen = panel.screen {
+            try require(panel.frame.maxY <= screen.frame.maxY - 109.5 &&
+                        panel.frame.minY >= screen.frame.minY + 109.5, "Property list exceeded vertical margins")
+        }
         if (panel.screen?.visibleFrame.height ?? 0) > 900 && state.visibleSchema.tags.count == 9 {
             try require(rows.count == 11 && writer.propertyPages.isHidden, "Ordinary list should fit on one page")
         }
