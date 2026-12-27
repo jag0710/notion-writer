@@ -722,6 +722,7 @@ final class OfflineProtocol: URLProtocol {
             try await verifyHistoryRetries(root: root)
             try await verifyHistoryLimit(root: root)
             try await verifyConversationImport(root: root)
+            try verifyFixedPropertyList(root: root)
             try await verifyVideoAndPropertyRecall(root: root)
             try await verifyArticleTagAndSendButton(root: root)
             try await verifyClipboardFormatting(root: root)

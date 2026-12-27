@@ -183,9 +183,11 @@ final class WriterPanel: NSPanel {
     var renderedSchema: Schema?
     var renderedDisplay: DisplayPreferences?
     var previousApp: NSRunningApplication?
-    let propertyScroll = NSScrollView()
+    private let propertySection = stack(.vertical, spacing: 4)
+    let propertyPages = NSPopUpButton()
+    private var rowsPerPage = 0
+    private var firstPropertyIndex = 0
     var titleHeight: NSLayoutConstraint!
-    var propertyHeight: NSLayoutConstraint!
     var rootStack: NSStackView!
     private var fittingContent = false
     private var preferredWidth: CGFloat = 980
@@ -228,7 +230,7 @@ final class WriterPanel: NSPanel {
                                      tabBar.trailingAnchor.constraint(equalTo: content.trailingAnchor),
                                      tabBar.bottomAnchor.constraint(equalTo: content.bottomAnchor), tabBarHeight])
         minimumWidth = content.widthAnchor.constraint(greaterThanOrEqualToConstant: preferredWidth); minimumWidth.isActive = true
-        NSLayoutConstraint.activate([scaledConstraint(root.topAnchor.constraint(equalTo: content.topAnchor, constant: 20)),scaledConstraint(root.bottomAnchor.constraint(lessThanOrEqualTo: tabBar.topAnchor, constant: -16)),scaledConstraint(root.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24)),scaledConstraint(root.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24))])
+        NSLayoutConstraint.activate([scaledConstraint(root.topAnchor.constraint(equalTo: content.topAnchor, constant: 20)),scaledConstraint(root.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24)),scaledConstraint(root.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24))])
         let titleScroll = editorScroll(titleEditor); titleHeight = titleScroll.heightAnchor.constraint(equalToConstant: 80); titleHeight.isActive = true
         titleEditor.layoutManager?.delegate = titleEditor
         titleEditor.setAccessibilityLabel("文章（Notionのタイトル）"); titleEditor.string = state.draft.title
@@ -244,11 +246,16 @@ final class WriterPanel: NSPanel {
         }
         root.addArrangedSubview(titleScroll); titleScroll.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         properties.translatesAutoresizingMaskIntoConstraints = false
-        let document = FlippedDocumentView(); document.translatesAutoresizingMaskIntoConstraints = false; document.addSubview(properties)
-        propertyScroll.documentView = document; propertyScroll.drawsBackground = false; propertyScroll.hasVerticalScroller = true; propertyScroll.autohidesScrollers = true
-        propertyHeight = propertyScroll.heightAnchor.constraint(equalToConstant: 100 * state.display.scale); propertyHeight.isActive = true
-        NSLayoutConstraint.activate([properties.leadingAnchor.constraint(equalTo: document.leadingAnchor),properties.trailingAnchor.constraint(equalTo: document.trailingAnchor),properties.topAnchor.constraint(equalTo: document.topAnchor),properties.bottomAnchor.constraint(equalTo: document.bottomAnchor),document.widthAnchor.constraint(equalTo: propertyScroll.contentView.widthAnchor)])
-        root.addArrangedSubview(propertyScroll); propertyScroll.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+        propertySection.addArrangedSubview(properties)
+        properties.widthAnchor.constraint(equalTo: propertySection.widthAnchor).isActive = true
+        propertyPages.setAccessibilityLabel("プロパティの表示範囲")
+        propertyPages.controlSize = .small
+        propertyPages.target = self
+        propertyPages.action = #selector(changePropertyPage)
+        propertyPages.isHidden = true
+        propertySection.addArrangedSubview(propertyPages)
+        root.addArrangedSubview(propertySection)
+        propertySection.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         let actions = scaledStack(stack(.horizontal, spacing: 16))
         for (button, action) in [(bodyButton, #selector(toggleBody)), (imageButton, #selector(addImages)),
                                  (articleButton, #selector(addArticle)), (videoButton, #selector(addVideo)),
@@ -485,13 +492,16 @@ final class WriterPanel: NSPanel {
     func focusProperty(_ index: Int) {
         let pickers = propertyPickers
         pickers.forEach { $0.collapse() }
+        if index >= 0, index < pickers.count + urlFields.count, rowsPerPage > 0,
+           index / rowsPerPage != firstPropertyIndex / rowsPerPage {
+            firstPropertyIndex = index
+            fitContent()
+        }
         if pickers.indices.contains(index) {
             let row = pickers[index]
-            row.scrollToVisible(row.bounds)
             row.focus()
         } else if urlFields.indices.contains(index - pickers.count) {
             let field = urlFields[index - pickers.count]
-            field.scrollToVisible(field.bounds)
             window?.makeFirstResponder(field)
         } else if index >= pickers.count + urlFields.count && bodyExpanded {
             window?.makeFirstResponder(bodyEditor)
@@ -615,7 +625,7 @@ final class WriterPanel: NSPanel {
             fitContent()
             if needsPosition && state.display.fixedPosition && window?.isVisible == true { positionAtFixedLocation() }
         }
-        setEnabled(properties, enabled: titleEditor.isEditable)
+        properties.arrangedSubviews.forEach { setEnabled($0, enabled: titleEditor.isEditable) }
         if titleEditor.string != state.draft.title && !titleEditor.hasMarkedText() {
             titleEditor.resetEditHistory()
             titleEditor.string = state.draft.title
@@ -664,14 +674,18 @@ final class WriterPanel: NSPanel {
         let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 900)
         let maximumHeight = visible.height - 40
         let sections = rootStack.arrangedSubviews.filter { !$0.isHidden }
-        let otherSections = sections.filter { $0 !== propertyScroll && $0 !== rootStack.arrangedSubviews.first && $0 !== bodyScroll }
+        let otherSections = sections.filter { $0 !== propertySection && $0 !== rootStack.arrangedSubviews.first && $0 !== bodyScroll }
         let sectionSpacing = titleToPropertiesSpacing + CGFloat(max(0, sections.count - 2)) * rootStack.spacing
         let fixedHeight = barHeight + 36 * state.display.scale + sectionSpacing + otherSections.reduce(CGFloat(0)) { $0 + $1.fittingSize.height }
-        let naturalProperties = max(state.display.propertyRowHeight, properties.fittingSize.height + 2 * state.display.scale)
-        // Keep the properties usable while giving long notes most of the available height.
-        let reservedProperties = min(naturalProperties, max(86 * state.display.scale, maximumHeight * 0.30))
-        let minimumBody = bodyExpanded ? maximumHeight * 0.52 : 0
-        let titleBudget = max(34 * state.display.scale, maximumHeight - fixedHeight - reservedProperties - minimumBody)
+        // The list stays fixed. Only the title and body share the remaining height.
+        let scale = state.display.scale
+        let minimumTitle = 34 * scale
+        let minimumBody = bodyExpanded ? 44 * scale : 0
+        let available = maximumHeight - fixedHeight - 2
+        layoutPropertyPages(available: available - minimumTitle - minimumBody)
+        let editorSpace = available - propertySection.fittingSize.height
+        let bodyReserve = bodyExpanded ? max(minimumBody, editorSpace * 0.60) : 0
+        let titleBudget = max(minimumTitle, editorSpace - bodyReserve)
         var naturalTitle: CGFloat = 34 * state.display.scale
         if let container = titleEditor.textContainer, let layout = titleEditor.layoutManager {
             layout.ensureLayout(for: container)
@@ -679,10 +693,8 @@ final class WriterPanel: NSPanel {
             naturalTitle = max(34 * state.display.scale, max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY) + 8 * state.display.scale)
         }
         titleHeight.constant = min(titleBudget, naturalTitle)
-        let remainingHeight = maximumHeight - fixedHeight - titleHeight.constant
-        propertyHeight.constant = min(naturalProperties, max(reservedProperties, remainingHeight - minimumBody))
         if bodyExpanded {
-            bodyHeight.constant = max(44 * state.display.scale, remainingHeight - propertyHeight.constant)
+            bodyHeight.constant = max(minimumBody, editorSpace - titleHeight.constant)
         }
         content.layoutSubtreeIfNeeded()
         let height = min(maximumHeight, max(180 * state.display.scale, rootStack.fittingSize.height + barHeight + 36 * state.display.scale))
@@ -699,14 +711,50 @@ final class WriterPanel: NSPanel {
         (view as? NSControl)?.isEnabled = enabled
         for child in view.subviews { setEnabled(child, enabled: enabled) }
     }
+    @objc private func changePropertyPage() {
+        guard propertyPages.indexOfSelectedItem >= 0 else { return }
+        firstPropertyIndex = propertyPages.indexOfSelectedItem * rowsPerPage
+        propertyPickers.forEach { $0.collapse() }
+        fitContent()
+    }
+
+    // Large schemas and small screens must still expose every field without a scroll view.
+    private func layoutPropertyPages(available: CGFloat) {
+        let rows = properties.arrangedSubviews
+        let count = rows.count
+        guard count > 0 else { return }
+        let height = state.display.propertyRowHeight
+        let overflow = CGFloat(count) * height > available
+        let menuHeight = propertyPages.intrinsicContentSize.height + propertySection.spacing
+        let capacity = overflow ? max(1, Int((available - menuHeight) / height)) : count
+        let page = min(firstPropertyIndex, count - 1) / capacity
+        let start = page * capacity
+        if capacity != rowsPerPage {
+            rowsPerPage = capacity
+            propertyPages.removeAllItems()
+            for i in stride(from: 0, to: count, by: capacity) {
+                propertyPages.addItem(withTitle: "プロパティ  \(i + 1)–\(min(i + capacity, count)) / \(count)")
+            }
+        }
+        firstPropertyIndex = start
+        if propertyPages.indexOfSelectedItem != page { propertyPages.selectItem(at: page) }
+        if propertyPages.isHidden == overflow { propertyPages.isHidden = !overflow }
+        for (index, row) in rows.enumerated() {
+            let hidden = index < start || index >= start + capacity
+            if row.isHidden != hidden { row.isHidden = hidden }
+        }
+    }
+
     func rebuildProperties(_ schema: Schema) {
+        rowsPerPage = 0
+        firstPropertyIndex = 0
         propertyPickers.forEach { $0.collapse() }
         for view in properties.arrangedSubviews where view !== recentPropertiesRow {
             properties.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
         tagRows = []; urlFields = []
-        if recentPropertiesRow.superview == nil {
+        if !properties.arrangedSubviews.contains(recentPropertiesRow) {
             properties.insertArrangedSubview(recentPropertiesRow, at: 0)
             recentPropertiesRow.widthAnchor.constraint(equalTo: properties.widthAnchor).isActive = true
         }
