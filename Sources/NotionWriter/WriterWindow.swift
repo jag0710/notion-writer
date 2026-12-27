@@ -138,6 +138,9 @@ final class WriterPanel: NSPanel {
     private let sendButton = NSButton(title: "送信", target: nil, action: nil)
     let tabBar = DraftTabBar()
     let tabsButton = QuietButton(title: "タブ", target: nil, action: nil)
+    private let recover = QuietButton(title: "", target: nil, action: nil)
+    let undoBatch = QuietButton(title: "元に戻す", target: nil, action: nil)
+    private var batchID: UUID?
     private var tabBarHeight: NSLayoutConstraint!
     private var barHeight: CGFloat { tabBar.isHidden ? 0 : 25 * state.display.scale }
     private var currentTab: UUID?
@@ -215,7 +218,7 @@ final class WriterPanel: NSPanel {
         super.init(window: panel); panel.delegate = self
         panel.save = { [weak self] in self?.submit() }
         panel.tabCommand = { [weak self] key in
-            if key == "t" { self?.newTab() } else { self?.closeTab() }
+            if key == "t" { self?.newTab() } else { self?.hide() }
         }
         panel.closeProperties = { [weak self] in
             guard let self, self.state.propertiesExpanded else { return false }
@@ -228,11 +231,8 @@ final class WriterPanel: NSPanel {
         let content = WriterCardView(); content.importFiles = { [weak self] urls in self?.importImages(urls) }
         content.importData = { [weak self] data in self?.importImageData(data) }; content.wantsLayer = true; content.layer?.backgroundColor = NSColor.white.cgColor; content.layer?.cornerRadius = 14; content.layer?.borderWidth = 1; content.layer?.borderColor = NSColor(white: 0.9, alpha: 1).cgColor; content.layer?.masksToBounds = true; panel.contentView = content; content.addSubview(root)
         tabBar.translatesAutoresizingMaskIntoConstraints = false
-        tabBar.isHidden = true
-        tabBar.add.target = self
-        tabBar.add.action = #selector(newTab)
-        tabBar.close.target = self
-        tabBar.close.action = #selector(closeTab)
+        tabBar.clearAll.target = self
+        tabBar.clearAll.action = #selector(requestClearAll)
         tabBar.move = { [weak self] source, destination in
             guard let self, self.window?.attachedSheet == nil,
                   (self.window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
@@ -352,6 +352,15 @@ final class WriterPanel: NSPanel {
         tabsButton.imagePosition = .imageLeading
         tabsButton.imageHugsTitle = true
         footer.addArrangedSubview(tabsButton)
+        recover.target = self
+        recover.action = #selector(restoreLegacy)
+        undoBatch.target = self
+        undoBatch.action = #selector(undoClearAll)
+        for button in [recover, undoBatch] {
+            button.isHidden = true
+            button.contentTintColor = .systemBlue
+            footer.addArrangedSubview(button)
+        }
         pendingButton.target = self
         pendingButton.action = #selector(resolvePending)
         pendingButton.bezelStyle = .rounded
@@ -409,6 +418,8 @@ final class WriterPanel: NSPanel {
         tabsButton.image = NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil)?
             .withSymbolConfiguration(actionSymbol)
         tabsButton.font = state.display.scaledFont(size: 11)
+        recover.font = tabsButton.font
+        undoBatch.font = tabsButton.font
         settingsButton.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "設定")?
             .withSymbolConfiguration(.init(pointSize: 15 * scale, weight: .regular))
         let footerFont = state.display.scaledFont(size: 11)
@@ -416,17 +427,28 @@ final class WriterPanel: NSPanel {
         for button in [sendButton, pendingButton, clearButton] { button.font = footerFont }
         fittingContent = false
     }
+    // Leave room even for an auto-hidden Dock. Layout adds a further 20 pt inset.
+    static func usableFrame(_ screen: NSScreen) -> NSRect {
+        let visible = screen.visibleFrame
+        let bottom = max(visible.minY, screen.frame.minY + 90)
+        return NSRect(x: visible.minX, y: bottom, width: visible.width, height: visible.maxY - bottom)
+    }
+
     private func positionAtFixedLocation(on screen: NSScreen? = nil) {
         guard let window else { return }
-        let visible = (screen ?? window.screen ?? NSScreen.main)?.visibleFrame ?? window.frame
+        guard let target = screen ?? window.screen ?? NSScreen.main else { return }
+        let visible = Self.usableFrame(target)
         let x = visible.midX - window.frame.width / 2
-        let y = visible.midY + visible.height * 0.08 - window.frame.height / 2
+        let y = target.visibleFrame.midY + target.visibleFrame.height * 0.08 - window.frame.height / 2
         fittingContent = true
         window.setFrameOrigin(NSPoint(x: max(visible.minX + 16, min(x, visible.maxX - window.frame.width - 16)), y: max(visible.minY + 20, min(y, visible.maxY - window.frame.height - 20))))
         fittingContent = false
     }
     func windowDidMove(_ notification: Notification) {
         guard !fittingContent, !state.display.fixedPosition, let window, window.isVisible else { return }
+        if let screen = window.screen, window.frame.minY < Self.usableFrame(screen).minY + 19.5 {
+            fitContent()
+        }
         UserDefaults.standard.set(NSStringFromPoint(window.frame.origin), forKey: "writerFreeOrigin")
     }
     func configureEditor(_ editor: WriterTextView) {
@@ -581,14 +603,31 @@ final class WriterPanel: NSPanel {
         propertyPickers.forEach { $0.collapse() }
         tabBar.cancelDrag()
         tabBar.isHidden.toggle()
-        tabBar.revealSelection()
         update()
     }
 
-    @objc func newTab() { changeTab { try state.newTab() } }
-    @objc func closeTab() {
-        guard state.tabs.count > 1 else { hide(); return }
-        changeTab { try state.closeTab(state.selectedIndex) }
+    @objc func newTab() { changeTab { try state.selectEmptyTab() } }
+    @objc private func restoreLegacy() { changeTab { try state.restoreOverflow() } }
+    @objc private func undoClearAll() {
+        guard let batchID, state.occupiedCount == 0 else { return }
+        changeTab { try state.restore(batchID) }
+    }
+    @objc private func requestClearAll() {
+        guard state.canClearAll, window?.attachedSheet == nil,
+              (window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+        propertyPickers.forEach { $0.collapse() }
+        let alert = NSAlert()
+        alert.messageText = "全てのタブの内容を削除しますか？"
+        alert.informativeText = "入力のある\(state.occupiedCount)件を履歴にまとめて保存し、10個のタブを空にします。"
+        alert.addButton(withTitle: "キャンセル").keyEquivalent = "\r"
+        alert.addButton(withTitle: "すべてクリア").hasDestructiveAction = true
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        window?.makeFirstResponder(titleEditor)
+        do {
+            batchID = try state.clearAllTabs()
+            update()
+            resetAfterSave()
+        } catch { showError(error) }
     }
     func switchTab(_ index: Int) {
         guard state.selectedIndex != index else { return }
@@ -603,7 +642,6 @@ final class WriterPanel: NSPanel {
             let previousTab = state.selectedTabID
             try change()
             tabBar.isHidden = false
-            tabBar.revealSelection()
             update()
             // The change callback can run before the tab bar contributes to the final height.
             if state.display.fixedPosition && previousTab != state.selectedTabID {
@@ -717,7 +755,14 @@ final class WriterPanel: NSPanel {
             !state.draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         sendButton.bezelColor = sendButton.isEnabled ? .systemBlue : nil
         clearButton.isEnabled = state.canClearDraft
-        tabsButton.title = state.tabs.count > 1 ? "タブ \(state.tabs.count)" : "タブ"
+        if state.occupiedCount > 0 { batchID = nil }
+        tabsButton.title = "タブ \(state.occupiedCount)/\(DraftTabs.count)"
+        recover.isHidden = state.overflowCount == 0
+        recover.title = "旧タブを戻す (\(state.overflowCount))"
+        recover.isEnabled = state.canChangeTabs && state.vacantCount > 0
+        recover.toolTip = state.vacantCount == 0 ? "空きタブが必要です" : "以前の下書きを1件、空きタブに戻します"
+        undoBatch.isHidden = state.occupiedCount != 0 || batchID == nil ||
+            !state.recentSends.contains { $0.id == batchID && state.canRestore($0) }
         tabsButton.toolTip = tabBar.isHidden ? "タブを表示" : "タブを隠す"
         tabsButton.contentTintColor = tabBar.isHidden ? WriterStyle.muted : .systemBlue
         tabBarHeight.constant = barHeight
@@ -730,8 +775,8 @@ final class WriterPanel: NSPanel {
         fittingContent = true
         defer { fittingContent = false }
         content.layoutSubtreeIfNeeded()
-        let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 900)
-        let maximumHeight = visible.height - 40
+        let visible = (window.screen ?? NSScreen.main).map(Self.usableFrame) ?? NSRect(x: 0, y: 0, width: 1200, height: 900)
+        var maximumHeight = visible.height - 40
         let sections = rootStack.arrangedSubviews.filter { !$0.isHidden }
         let otherSections = sections.filter { $0 !== propertySection && $0 !== rootStack.arrangedSubviews.first && $0 !== bodyScroll }
         let sectionSpacing = titleToPropertiesSpacing + CGFloat(max(0, sections.count - 2)) * rootStack.spacing
@@ -740,6 +785,11 @@ final class WriterPanel: NSPanel {
         let scale = state.display.scale
         let minimumTitle = 34 * scale
         let minimumBody = bodyExpanded ? 44 * scale : 0
+        // When freely placed, scroll the title before moving the user's top edge.
+        if !state.display.fixedPosition && !bodyExpanded && !state.propertiesExpanded {
+            let minimum = max(180 * scale, fixedHeight + minimumTitle + propertySection.fittingSize.height + 2)
+            maximumHeight = min(maximumHeight, max(minimum, window.frame.maxY - visible.minY - 20))
+        }
         let available = maximumHeight - fixedHeight - 2
         if state.propertiesExpanded {
             let disclosure = propertiesButton.fittingSize.height + propertySection.spacing
@@ -765,7 +815,7 @@ final class WriterPanel: NSPanel {
         let x = min(max(window.frame.minX, visible.minX + 16), visible.maxX - width - 16)
         let y = max(visible.minY + 20, top - height)
         let frame = NSRect(x: x, y: y, width: width, height: height)
-        if abs(window.frame.width - width) > 0.5 || abs(window.frame.height - height) > 0.5 || window.frame.minY < visible.minY || window.frame.maxY > visible.maxY {
+        if abs(window.frame.width - width) > 0.5 || abs(window.frame.height - height) > 0.5 || window.frame.minY < visible.minY + 19.5 || window.frame.maxY > visible.maxY {
             window.setFrame(frame, display: true)
         }
     }

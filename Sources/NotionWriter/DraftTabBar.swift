@@ -1,12 +1,9 @@
 import AppKit
 
-/// The active tab shares the white writing surface. The plus stays reachable on overflow.
 final class DraftTabBar: NSView {
-    private let scroll = NSScrollView()
     private let strip = NSView()
     private(set) var buttons: [DraftTabButton] = []
-    let add = QuietButton(title: "", target: nil, action: nil)
-    let close = QuietButton(title: "", target: nil, action: nil)
+    let clearAll = QuietButton(title: "", target: nil, action: nil)
     var select: ((Int) -> Void)?
     var move: ((Int, Int) -> Void)?
     private struct Drag {
@@ -16,31 +13,20 @@ final class DraftTabBar: NSView {
         var pointer: NSPoint
     }
     private var drag: Drag?
-    private var scrollTimer: Timer?
     private var selection = 0
     private var scale: CGFloat = 1
-    private var reveal = true
-    private var tabWidth: CGFloat { 82 * scale }
-    private var margin: CGFloat { 8 * scale }
+    private var margin: CGFloat { 4 * scale }
+    private var tabWidth: CGFloat { max(1, (bounds.width - 36 * scale - 2 * margin) / CGFloat(DraftTabs.count)) }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.backgroundColor = NSColor(white: 0.936, alpha: 1).cgColor
-        scroll.drawsBackground = false
-        scroll.documentView = strip
-        scroll.hasHorizontalScroller = true
-        scroll.scrollerStyle = .overlay
-        scroll.autohidesScrollers = true
-        addSubview(scroll)
-        for (button, name, help) in [(add, "plus", "新しいタブ（⌘T）"), (close, "xmark", "タブを閉じる（⌘W）")] {
-            button.image = NSImage(systemSymbolName: name, accessibilityDescription: help)
-            button.imagePosition = .imageOnly
-            button.toolTip = help
-            button.setAccessibilityLabel(help)
-        }
-        addSubview(add)
-        strip.addSubview(close)
+        addSubview(strip)
+        clearAll.imagePosition = .imageOnly
+        clearAll.toolTip = "全てのタブの内容をクリア…"
+        clearAll.setAccessibilityLabel("全てのタブの内容をクリア")
+        addSubview(clearAll)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -61,7 +47,7 @@ final class DraftTabBar: NSView {
             button.isBordered = false
             button.focusRingType = .none
             buttons.append(button)
-            strip.addSubview(button, positioned: .below, relativeTo: close)
+            strip.addSubview(button)
         }
         for (index, button) in buttons.enumerated() {
             let draft = state.tabs[index].draft
@@ -77,19 +63,15 @@ final class DraftTabBar: NSView {
             button.isEnabled = state.canChangeTabs
             button.needsDisplay = true
         }
-        add.isEnabled = state.canChangeTabs
-        close.isEnabled = state.canChangeTabs && !state.draft.submissionPending
-        close.isHidden = drag != nil || count == 1 || state.draft.submissionPending
-        close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 9 * scale, weight: .medium))
-        add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 12 * scale, weight: .medium))
-        if changed { revealSelection() }
+        clearAll.isEnabled = state.canClearAll
+        if changed {
+            clearAll.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 11 * scale, weight: .medium))
+            needsLayout = true
+        }
     }
 
     @objc private func selected(_ button: NSButton) { select?(button.tag) }
-    func revealSelection() { reveal = true; needsLayout = true }
-
     // Only animate the slots while tracking. Persist once, on mouse-up.
     fileprivate func track(_ button: DraftTabButton, start: NSPoint, pointer: NSPoint) {
         guard buttons.count > 1, button.isEnabled, !isHidden else { return }
@@ -98,7 +80,6 @@ final class DraftTabBar: NSView {
             drag = Drag(source: button.tag, offset: offset, target: button.tag, pointer: pointer)
             button.layer?.zPosition = 1
             button.isHighlighted = true
-            close.isHidden = true
         }
         drag?.pointer = pointer
         previewMove()
@@ -106,20 +87,6 @@ final class DraftTabBar: NSView {
 
     private func previewMove() {
         guard var tracking = drag else { return }
-        let visible = scroll.documentVisibleRect
-        let point = strip.convert(tracking.pointer, from: nil)
-        let edge = min(24 * scale, visible.width / 4)
-        let step: CGFloat = point.x < visible.minX + edge ? -10 : (point.x > visible.maxX - edge ? 10 : 0)
-        let x = max(0, min(strip.bounds.width - visible.width, visible.minX + step))
-        if x != visible.minX {
-            scroll.contentView.scroll(to: NSPoint(x: x, y: 0))
-            scroll.reflectScrolledClipView(scroll.contentView)
-            if scrollTimer == nil {
-                scrollTimer = Timer.scheduledTimer(timeInterval: 1.0 / 60, target: self,
-                                                   selector: #selector(scrollTick), userInfo: nil, repeats: true)
-            }
-        } else { stopScrolling() }
-
         let width = tabWidth
         let left = min(strip.bounds.width - margin - width,
                        max(margin, strip.convert(tracking.pointer, from: nil).x - tracking.offset))
@@ -144,28 +111,13 @@ final class DraftTabBar: NSView {
         }
     }
 
-    @objc private func scrollTick() {
-        guard window?.isVisible == true, !isHidden, NSEvent.pressedMouseButtons & 1 != 0 else {
-            cancelDrag()
-            return
-        }
-        previewMove()
-    }
-
-    private func stopScrolling() {
-        scrollTimer?.invalidate()
-        scrollTimer = nil
-    }
-
     func cancelDrag() {
         guard let tracking = drag else { return }
-        stopScrolling()
         drag = nil
         let button = buttons[tracking.source]
         buttons.forEach { $0.layer?.removeAnimation(forKey: "tabSlide") }
         button.layer?.zPosition = 0
         button.isHighlighted = false
-        close.isHidden = buttons.count == 1 || buttons[selection].pending
         needsLayout = true
         layoutSubtreeIfNeeded()
     }
@@ -183,20 +135,11 @@ final class DraftTabBar: NSView {
         guard drag == nil, buttons.indices.contains(selection), bounds.width > 0 else { return }
         let h = bounds.height, w = tabWidth
         let documentWidth = 2 * margin + CGFloat(buttons.count) * w
-        let available = max(1, bounds.width - 34 * scale)
-        let width = min(documentWidth, available)
-        scroll.frame = NSRect(x: 0, y: 0, width: width, height: h)
         strip.frame = NSRect(x: 0, y: 0, width: documentWidth, height: h)
         for (index, button) in buttons.enumerated() {
             button.frame = NSRect(x: margin + CGFloat(index) * w, y: 0, width: w, height: h)
         }
-        add.frame = NSRect(x: width, y: 0, width: 28 * scale, height: h)
-        close.frame = NSRect(x: buttons[selection].frame.maxX - 23 * scale, y: 2 * scale,
-                             width: 19 * scale, height: h - 4 * scale)
-        if reveal {
-            strip.scrollToVisible(buttons[selection].frame)
-            reveal = false
-        }
+        clearAll.frame = NSRect(x: documentWidth, y: 0, width: max(0, bounds.width - documentWidth), height: h)
     }
 }
 

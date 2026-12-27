@@ -164,7 +164,9 @@ import NotionWriterCore
             for record in records {
                 let row = stack(.vertical, spacing: 5)
                 let heading = (record.draft.title.isEmpty ? record.draft.body : record.draft.title).split(whereSeparator: \.isNewline).first
-                let title = label(heading.map { String($0.prefix(120)) } ?? "無題", size: 13)
+                let name = record.clearedTabs == nil ? heading.map { String($0.prefix(120)) } ?? "無題"
+                    : "一括クリア（\(record.clearedIndices.count)件）"
+                let title = label(name, size: 13)
                 title.maximumNumberOfLines = 1
                 title.lineBreakMode = .byTruncatingTail
                 title.toolTip = String(record.draft.title.prefix(500))
@@ -207,10 +209,10 @@ import NotionWriterCore
             } else {
                 switch record.result {
                 case .cleared, .closed:
-                    button.title = "新しいタブに復元"
+                    button.title = "空きタブに復元"
                     button.isEnabled = state.canRestore(record)
                     button.toolTip = record.destination != nil && record.destination?.connection != state.connection
-                        ? "元の保存先に接続すると復元できます" : nil
+                        ? "元の保存先に接続すると復元できます" : (state.vacantCount == 0 ? "空きタブが必要です" : nil)
                     continue
                 case .sent: button.title = "送信済み · Notionで開く"
                 case .failed: button.title = "未送信 · 再送…"
@@ -245,12 +247,17 @@ import NotionWriterCore
         body.isVerticallyResizable = true
         body.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         body.textContainer?.widthTracksTextView = true
-        let draft = record.draft
-        let links = (try? PagePayload.bodyBlocks(draft))?.compactMap(PagePayload.bookmarkURL(in:)).map(\.absoluteString) ?? []
-        let contents = draft.body.replacingOccurrences(of: "\u{fffc}", with: "")
-        let images = draft.images.isEmpty ? [] : ["添付画像（\(draft.images.count)枚）\n" + draft.images.map(\.name).joined(separator: "\n")]
-        body.string = ([draft.title, contents] + draft.urls.values.sorted() + links + images)
-            .filter { !$0.isEmpty }.joined(separator: "\n\n")
+        func details(_ draft: Draft) -> String {
+            let links = (try? PagePayload.bodyBlocks(draft))?.compactMap(PagePayload.bookmarkURL(in:)).map(\.absoluteString) ?? []
+            let contents = draft.body.replacingOccurrences(of: "\u{fffc}", with: "")
+            let images = draft.images.isEmpty ? [] : ["添付画像（\(draft.images.count)枚）\n" + draft.images.map(\.name).joined(separator: "\n")]
+            return ([draft.title, contents] + draft.urls.values.sorted() + links + images)
+                .filter { !$0.isEmpty }.joined(separator: "\n\n")
+        }
+        if let tabs = record.clearedTabs {
+            body.string = record.clearedIndices.map { "タブ \($0 + 1)\n" + details(tabs[$0].draft) }
+                .joined(separator: "\n\n")
+        } else { body.string = details(record.draft) }
         scroll.documentView = body
         alert.accessoryView = scroll
         alert.runModal()
@@ -260,8 +267,30 @@ import NotionWriterCore
         guard let record = historyRecord(for: sender) else { return }
         if record.isLocalCopy {
             guard state.canRestore(record) else { return }
+            var slot: Int?
+            if let tabs = record.clearedTabs {
+                let alert = NSAlert()
+                alert.messageText = "空きタブに復元"
+                alert.informativeText = "現在の入力は残ります。空きは\(state.vacantCount)件です。"
+                let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 300, height: 28), pullsDown: false)
+                if record.clearedIndices.count <= state.vacantCount {
+                    menu.addItem(withTitle: "すべて（\(record.clearedIndices.count)件）")
+                    menu.lastItem?.tag = -1
+                }
+                for index in record.clearedIndices {
+                    let draft = tabs[index].draft
+                    let text = (draft.title.isEmpty ? draft.body : draft.title).prefix(32)
+                    menu.addItem(withTitle: "タブ \(index + 1)　" + text.replacingOccurrences(of: "\n", with: " "))
+                    menu.lastItem?.tag = index
+                }
+                alert.accessoryView = menu
+                alert.addButton(withTitle: "復元")
+                alert.addButton(withTitle: "キャンセル")
+                guard alert.runModal() == .alertFirstButtonReturn, let tag = menu.selectedItem?.tag else { return }
+                if tag >= 0 { slot = tag }
+            }
             do {
-                try state.restore(record.id)
+                try state.restore(record.id, slot: slot)
                 restoredDraft?()
             } catch { NSAlert(error: error).runModal() }
             return

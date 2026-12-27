@@ -15,7 +15,7 @@ struct DisplayPreferences: Codable, Equatable {
     var sizeBaselineVersion: Int = 2
     var scale: CGFloat { 1.2 * CGFloat(overallPercent / 100) }
     var propertyRowHeight: CGFloat { max(24, CGFloat(propertySize + 12)) * scale }
-    func writerWidth(available: CGFloat) -> CGFloat { min(1078 * scale, available - 48) }
+    func writerWidth(available: CGFloat) -> CGFloat { min(1165 * scale, available - 48) }
 
     var scaledTitleLineSpacing: CGFloat { CGFloat(titleLineSpacing) * scale }
 

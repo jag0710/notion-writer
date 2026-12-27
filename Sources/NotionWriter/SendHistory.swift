@@ -28,6 +28,12 @@ struct SendRecord: Codable, Equatable, Identifiable {
     var draft: Draft
     var result: Result
     var pageID: String?
+    // One history entry per batch, independent of the history limit.
+    var clearedTabs: [DraftTabs.Tab]?
+    var clearedIndices: [Int] {
+        guard let clearedTabs else { return [] }
+        return clearedTabs.indices.filter { !clearedTabs[$0].draft.isEmpty }
+    }
 
     var notionURL: URL? {
         guard let pageID, let uuid = UUID(uuidString: pageID) else { return nil }
