@@ -18,8 +18,8 @@ import NotionWriterCore
     let message = label("", size: 11, color: .secondaryLabelColor)
     let shortcutMessage = label("", size: 11, color: .secondaryLabelColor)
     let fixedPosition = NSButton(checkboxWithTitle: "表示位置を固定", target: nil, action: nil)
-    let overallSize = NSSlider(value: 100, minValue: 75, maxValue: 150, target: nil, action: nil)
-    let overallSizeValue = label("100％")
+    let overallSize = NSSlider(value: 115, minValue: 75, maxValue: 150, target: nil, action: nil)
+    let overallSizeValue = label("115％")
     let fontButton = NSButton()
     let preview = label("")
     private let previewTitle = "一日のメモ\n明日やること"
@@ -371,7 +371,7 @@ import NotionWriterCore
         overallSizeValue.widthAnchor.constraint(equalToConstant: 46).isActive = true; overallSizeValue.alignment = .right
         overallRow.addArrangedSubview(overallSizeValue); root.addArrangedSubview(overallRow)
         overallRow.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
-        root.addArrangedSubview(label("文字・余白・ウィンドウ幅をまとめて拡大します。標準は100％。", size: 11, color: .secondaryLabelColor))
+        root.addArrangedSubview(label("文字・余白・ウィンドウ幅をまとめて拡大します。標準は115％。", size: 11, color: .secondaryLabelColor))
         fixedPosition.target = self; fixedPosition.action = #selector(fixedPositionChanged); root.addArrangedSubview(fixedPosition)
         root.addArrangedSubview(label("オン：中央より少し上に表示　オフ：自由に移動（位置を記憶）", size: 11, color: .secondaryLabelColor))
         let fontRow = stack(.horizontal); fontRow.addArrangedSubview(label("フォント"))

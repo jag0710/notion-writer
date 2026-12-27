@@ -123,7 +123,8 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
     }
 
     private var candidates: [Candidate] = []
-    var recall: ((RecentPropertyInput) -> Void)?
+    var recall: ((RecentPropertyInput, RecentPropertyInput.Mode) -> Void)?
+    private(set) var recallMode: NSSegmentedControl?
     var exitToTitle: (() -> Void)?
     var selection: [String]
     var changed: (([String]) -> Void)?
@@ -164,13 +165,13 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         let title = propertyButton
         title.isBordered = false; title.alignment = .left; title.font = display.scaledFont(size: display.propertySize); title.contentTintColor = WriterStyle.muted
         title.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: CGFloat(display.propertySize) * display.scale, weight: .regular))
+            .withSymbolConfiguration(.init(pointSize: CGFloat(display.propertySize - 1.5) * display.scale, weight: .regular))
         title.imagePosition = .imageLeading; title.imageHugsTitle = true
         title.target = self; title.action = #selector(openSearch); addArrangedSubview(title)
         emptyWidth = title.widthAnchor.constraint(equalTo: widthAnchor)
         title.setContentHuggingPriority(.required, for: .horizontal)
         title.setContentCompressionResistancePriority(.required, for: .horizontal)
-        minimumHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: max(26, CGFloat(display.propertySize + 10)) * display.scale); minimumHeight.isActive = true
+        minimumHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: display.propertyRowHeight); minimumHeight.isActive = true
         title.heightAnchor.constraint(equalTo: heightAnchor).isActive = true
         wantsLayer = true; layer?.cornerRadius = 5
         chips.orientation = .horizontal; chips.spacing = 5 * display.scale; chips.alignment = .centerY
@@ -208,7 +209,26 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         let divider = NSBox(); divider.boxType = .separator; root.addArrangedSubview(divider)
         divider.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         divider.heightAnchor.constraint(equalToConstant: Self.dividerHeight).isActive = true
-        root.addArrangedSubview(scroll); content.view.addSubview(root)
+        root.addArrangedSubview(scroll)
+        if case .recent = source {
+            let mode = NSSegmentedControl(labels: ["追加する", "すべて置き換える"], trackingMode: .selectOne,
+                                          target: self, action: #selector(modeChanged))
+            mode.setAccessibilityLabel("タグの適用方法")
+            mode.selectedSegment = 0
+            mode.setContentCompressionResistancePriority(.required, for: .vertical)
+            let footer = NSView()
+            mode.translatesAutoresizingMaskIntoConstraints = false
+            footer.addSubview(mode)
+            root.addArrangedSubview(footer)
+            NSLayoutConstraint.activate([
+                footer.widthAnchor.constraint(equalTo: root.widthAnchor),
+                mode.centerXAnchor.constraint(equalTo: footer.centerXAnchor),
+                mode.topAnchor.constraint(equalTo: footer.topAnchor),
+                mode.bottomAnchor.constraint(equalTo: footer.bottomAnchor)
+            ])
+            recallMode = mode
+        }
+        content.view.addSubview(root)
         optionsInsets = [
             root.leadingAnchor.constraint(equalTo: content.view.leadingAnchor),
             content.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -271,7 +291,9 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
     func applyDisplay(_ value: DisplayPreferences) {
         guard display != value else { return }
         measuredCandidateWidth = nil
-        minimumHeight.constant = max(26, CGFloat(value.propertySize + 10)) * value.scale
+        minimumHeight.constant = value.propertyRowHeight
+        propertyButton.image = propertyButton.image?.withSymbolConfiguration(
+            .init(pointSize: CGFloat(value.propertySize - 1.5) * value.scale, weight: .regular))
         display = value; propertyButton.font = value.scaledFont(size: value.propertySize); search.font = value.scaledFont(size: value.propertySize)
         panelHeading.font = .systemFont(ofSize: CGFloat(value.propertySize + 2) * value.scale, weight: .semibold)
         chipsHeight.constant = CGFloat(value.propertySize + 8) * value.scale
@@ -279,8 +301,12 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         updateOptionsMetrics()
         refresh()
     }
+    @objc private func modeChanged() {
+        optionsPanel.makeFirstResponder(search)
+    }
     func focus() {
         guard let parent = window else { return }
+        recallMode?.selectedSegment = 0
         search.stringValue = ""; filter(); layoutOptionsPanel()
         parent.addChildWindow(optionsPanel, ordered: .above)
         optionsPanel.makeKeyAndOrderFront(nil); optionsPanel.makeFirstResponder(search)
@@ -319,7 +345,8 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         guard rowLimit > 0 else { return }
 
         let spacing = optionsStack.spacing
-        let chrome = 2 * optionsInset + 3 * spacing + panelHeading.intrinsicContentSize.height +
+        let footer = recallMode.map { $0.intrinsicContentSize.height + spacing } ?? 0
+        let chrome = footer + 2 * optionsInset + 3 * spacing + panelHeading.intrinsicContentSize.height +
             searchHeight.constant + Self.dividerHeight
         let preferredHeight = chrome + table.rect(ofRow: rowLimit - 1).maxY
         layoutSelectedTags(width: maximum.width - 2 * optionsInset, panelHeight: min(preferredHeight, maximum.height))
@@ -477,7 +504,7 @@ final class TagRow: NSStackView, NSSearchFieldDelegate, NSTableViewDataSource, N
         guard candidates.indices.contains(row), candidates[row].selectable else { NSSound.beep(); return }
         switch candidates[row] {
         case .recent(let input, _):
-            recall?(input)
+            recall?(input, recallMode?.selectedSegment == 1 ? .replace : .add)
         case .tag(let tag):
             table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             if selection.contains(tag.id) { selection.removeAll { $0 == tag.id } } else { selection.append(tag.id) }

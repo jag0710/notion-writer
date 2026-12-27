@@ -38,8 +38,8 @@ import NotionWriterCore
         let inputs = recentPropertiesByDestination[key] ?? recentSends
             .filter { !$0.isLocalCopy && $0.destination?.connection == connection }
             .map { RecentPropertyInput(draft: $0.draft) }
-        return Array(inputs.map { $0.available(in: visibleSchema) }
-            .filter { !$0.tags.isEmpty }.prefix(RecentPropertyInput.limit))
+        let schema = visibleSchema
+        return RecentPropertyInput.unique(inputs.map { $0.available(in: schema) })
     }
     private(set) var sendingID: UUID?
     private(set) var historyFeedback: String?
@@ -160,6 +160,17 @@ import NotionWriterCore
         guard canChangeTabs, tabs.indices.contains(index), index != selectedIndex else { return }
         var next = workspace
         next.selection = index
+        try commitTabs(next)
+    }
+
+    func moveTab(from source: Int, to destination: Int) throws {
+        guard canChangeTabs, tabs.indices.contains(source), tabs.indices.contains(destination),
+              source != destination else { return }
+        var next = workspace
+        let moved = next.tabs.remove(at: source)
+        next.tabs.insert(moved, at: destination)
+        guard let selected = next.tabs.firstIndex(where: { $0.id == selectedTabID }) else { return }
+        next.selection = selected
         try commitTabs(next)
     }
 
@@ -351,7 +362,7 @@ import NotionWriterCore
                 let input = RecentPropertyInput(draft: record.draft)
                 var next = recentPropertiesByDestination
                 let inputs = input.tags.isEmpty ? previousInputs : [input] + previousInputs
-                next[store.draftName(for: target.connection)] = Array(inputs.prefix(RecentPropertyInput.limit))
+                next[store.draftName(for: target.connection)] = RecentPropertyInput.unique(inputs)
                 try store.write(next, name: RecentPropertyInput.filename)
                 recentPropertiesByDestination = next
             }

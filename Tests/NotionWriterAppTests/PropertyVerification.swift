@@ -68,10 +68,21 @@ func verifyVideoAndPropertyRecall(root: URL) async throws {
         await state.submit()
     }
     let reopened = try AppVerification.state(root: location)
-    try require(reopened.recentSends.count == 5 && reopened.recentPropertyInputs.count == 10 &&
+    try require(reopened.recentSends.count == 5 && reopened.recentPropertyInputs.count == 3 &&
                 reopened.recentPropertyInputs[0].tags["reference"] == ["character"] &&
-                reopened.recentPropertyInputs[9].tags["reference"] == ["web"],
+                reopened.recentPropertyInputs[1].tags["reference"] == ["web"] &&
+                reopened.recentPropertyInputs[2].tags["reference"] == ["character", "web"],
                 "Recent property inputs did not persist in order independently of send history")
+    var reversed = reopened.recentPropertyInputs[2]
+    reversed.tags["reference"] = ["web", "character"]
+    try require(RecentPropertyInput.unique([reversed] + reopened.recentPropertyInputs).count == 3,
+                "Reversed tags or a repeated combination produced duplicates")
+    let combinations = (0..<12).map { i -> RecentPropertyInput in
+        var input = reversed
+        input.tags = ["p": [String(i)]]
+        return input
+    }
+    try require(RecentPropertyInput.unique(combinations) == Array(combinations.prefix(10)), "Recent cap failed")
     let cache = location.appendingPathComponent(RecentPropertyInput.filename + ".json")
     try require(try !String(contentsOf: cache, encoding: .utf8).contains("https"), "URL persisted in tag recall")
     let other = NotionDestination(name: "別の保存先", databaseID: UUID(), dataSourceID: UUID())
@@ -95,9 +106,15 @@ func verifyVideoAndPropertyRecall(root: URL) async throws {
                         "A tag picker included candidates from another source")
         }
     }
+    writer.fitContent()
+    writer.window?.contentView?.layoutSubtreeIfNeeded()
+    let rowHeight = reopened.display.propertyRowHeight
+    let heights = writer.properties.arrangedSubviews.map { $0.frame.height }
+    try require(heights.allSatisfy { abs($0 - rowHeight) < 1.1 }, "Property row height mismatch \(heights) vs \(rowHeight)")
+    print("PASS: compact row heights \(heights), window width \(writer.window?.frame.width ?? 0)")
     row.filter()
-    try require(row.table.numberOfRows == 10 && row.table.selectedRow == 0,
-                "The recent-items picker should show just the ten saved inputs and select the newest")
+    try require(row.table.numberOfRows == 3 && row.table.selectedRow == 0,
+                "The recent-items picker should show distinct saved inputs and select the newest")
     let selectedView = row.tableView(row.table, rowViewForRow: 0)
     selectedView?.isSelected = true
     let selectedButton = row.tableView(row.table, viewFor: row.table.tableColumns.first, row: 0) as? NSButton
@@ -118,15 +135,22 @@ func verifyVideoAndPropertyRecall(root: URL) async throws {
     try require(row.control(row.search, textView: editor, doCommandBy: #selector(NSResponder.moveDown(_:))) &&
                 row.table.selectedRow == 0, "Down did not wrap to the first selectable row")
     _ = row.control(row.search, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:)))
-    try require(reopened.draft.tags == ["reference": ["character"], "notes": ["idea"]] &&
+    try require(reopened.draft.tags == ["reference": ["web", "character"], "notes": ["idea"]] &&
                 reopened.draft.urls == ["url": "https://example.com/draft"] &&
                 reopened.draft.title == "残すタイトル" && reopened.draft.body == "残す本文",
-                "Recall through Enter did not replace all properties alone")
-    row.filter()
+                "Enter did not merge tags without duplication")
+    writer.focusProperty(0)
+    guard let mode = row.recallMode else { throw CheckFailure.failed("Missing mode selector") }
+    try require(mode.selectedSegment == 0 && mode.frame.height > 0 &&
+                writer.tagRows.allSatisfy { $0.recallMode == nil }, "Wrong default or misplaced mode control")
+    mode.selectedSegment = 1
+    mode.sendAction(mode.action, to: mode.target)
     (row.tableView(row.table, viewFor: row.table.tableColumns.first, row: 1) as? NSButton)?.performClick(nil)
     try require(reopened.draft.tags["reference"] == ["web"] &&
                 reopened.draft.urls["url"] == "https://example.com/draft", "Click did not restore the second property set")
     writer.focusProperty(0)
+    try require(mode.selectedSegment == 0 && reopened.draft.title == "残すタイトル" &&
+                reopened.draft.body == "残す本文", "Replace mode persisted or altered text")
     try verifyCandidateHover(row)
     _ = row.control(row.search, textView: editor, doCommandBy: #selector(NSResponder.insertTab(_:)))
     try require(writer.tagRows.first?.optionsPanel.isVisible == true && !row.optionsPanel.isVisible,

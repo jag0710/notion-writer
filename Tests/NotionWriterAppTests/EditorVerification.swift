@@ -79,6 +79,16 @@ extension AppVerification {
         let domain = "NotionWriterLineSpacing." + UUID().uuidString
         let defaults = UserDefaults(suiteName: domain)!
         defer { defaults.removePersistentDomain(forName: domain) }
+        let initial = DisplayPreferences.load(from: defaults)
+        try require(initial.titleSize == 18 && initial.overallPercent == 115 && initial.bodySize == 15 &&
+                    initial.propertySize == 12 && initial.propertyRowHeight == 21 * initial.scale &&
+                    initial.writerWidth(available: 2000) == 1078 * initial.scale &&
+                    initial.writerWidth(available: 1280) == 1232, "Incorrect defaults or screen limit")
+        var customized = initial
+        customized.overallPercent = 105
+        customized.propertySize = 14
+        customized.save(to: defaults)
+        try require(DisplayPreferences.load(from: defaults) == customized, "Customized settings overwritten")
         defaults.set(Data(#"{"titleSize":22,"sizeBaselineVersion":2}"#.utf8), forKey: "displayPreferences")
         let location = root.appendingPathComponent("title-line-spacing")
         let state = try Self.state(root: location, preferences: defaults)
@@ -145,7 +155,7 @@ extension AppVerification {
                     "Changing title spacing interrupted Japanese input composition")
         title.unmarkText()
         settings.resetDisplay()
-        try require(state.display.titleLineSpacing == DisplayPreferences.defaultTitleLineSpacing &&
+        try require(state.display == initial &&
                     slider.doubleValue == DisplayPreferences.defaultTitleLineSpacing,
                     "Reset did not restore standard title spacing")
         print("PASS: title line spacing slider, manual and wrapped lines, preview, saved settings and reset")

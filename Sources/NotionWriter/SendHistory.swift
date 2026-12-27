@@ -62,6 +62,25 @@ struct RecentPropertyInput: Codable, Equatable {
 
     var tags: [String: [String]]
 
+    enum Mode { case add, replace }
+
+    func applying(to current: [String: [String]], mode: Mode) -> [String: [String]] {
+        var result = mode == .add ? current : [:]
+        for (property, ids) in tags {
+            var seen = Set(result[property] ?? [])
+            result[property, default: []].append(contentsOf: ids.filter { seen.insert($0).inserted })
+        }
+        return result
+    }
+
+    // Order changes do not create another combination. Keep the newest chip order.
+    static func unique(_ inputs: [Self]) -> [Self] {
+        var seen = Set<[String: Set<String>]>()
+        return Array(inputs.filter {
+            !$0.tags.isEmpty && seen.insert($0.tags.mapValues { Set($0) }).inserted
+        }.prefix(limit))
+    }
+
     init(draft: Draft) {
         tags = draft.tags.filter { !$0.value.isEmpty }
     }
