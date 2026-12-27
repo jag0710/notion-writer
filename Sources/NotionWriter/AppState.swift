@@ -14,6 +14,14 @@ import NotionWriterCore
     var tabs: [DraftTabs.Tab] { workspace.tabs }
     var selectedIndex: Int { workspace.selection }
     var selectedTabID: UUID { tabs[selectedIndex].id }
+    var propertiesExpanded: Bool {
+        get { workspace.tabs[selectedIndex].propertiesExpanded ?? false }
+        set {
+            guard newValue != propertiesExpanded else { return }
+            workspace.tabs[selectedIndex].propertiesExpanded = newValue ? true : nil
+            scheduleDraftSave()
+        }
+    }
     var canChangeTabs: Bool { !busy && !importingImages && !changingDestination }
     var draft: Draft {
         get { workspace.current }
@@ -106,6 +114,9 @@ import NotionWriterCore
     }
     func edited() {
         if !draft.submissionPending { draft.submissionID = nil }
+        scheduleDraftSave()
+    }
+    private func scheduleDraftSave() {
         pendingSave?.cancel()
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {

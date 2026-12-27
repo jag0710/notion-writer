@@ -94,6 +94,7 @@ func verifyVideoAndPropertyRecall(root: URL) async throws {
     reopened.draft.tags = ["reference": ["web", "character"]]
     reopened.draft.urls = ["url": "https://example.com/draft"]
     let writer = WriterWindow(state: reopened)
+    writer.propertiesButton.performClick(nil)
     guard let row = writer.properties.arrangedSubviews.first as? TagRow, row.propertyButton.title == "最近の項目" else {
         throw CheckFailure.failed("Recent items did not appear as the first property row")
     }
@@ -241,6 +242,7 @@ func verifyFixedPropertyList(root: URL) throws {
     panel.makeKeyAndOrderFront(nil)
     defer { panel.orderOut(nil) }
     writer.toggleTabs()
+    writer.propertiesButton.performClick(nil)
     func verifyVisibleRows() throws {
         writer.fitContent()
         panel.contentView?.layoutSubtreeIfNeeded()
@@ -281,4 +283,84 @@ func verifyFixedPropertyList(root: URL) throws {
                 "Keyboard navigation lost the first page or changed draft")
     (writer.properties.arrangedSubviews.first as? TagRow)?.collapse()
     print("PASS: fixed properties, 11-row long draft, body, tabs, scrolling picker and 62-row pagination")
+}
+
+@MainActor
+func verifyPropertyDisclosure(root: URL) throws {
+    let location = root.appendingPathComponent("property-disclosure")
+    let state = try AppVerification.state(root: location)
+    state.schema = .demo
+    state.schema?.properties.append(.init(id: "url", name: "URL", type: "url"))
+    state.draft.title = "入力中のメモ"
+    state.draft.tags = ["tags": ["idea"]]
+    state.draft.urls = ["url": "https://example.org/test"]
+    state.draft.body = "下書きの本文"
+    let draft = state.draft
+    let writer = WriterWindow(state: state)
+    state.updated = { [weak writer] in writer?.update() }
+    guard let panel = writer.window, let recent = writer.properties.arrangedSubviews.first as? TagRow else {
+        throw CheckFailure.failed("Missing property UI")
+    }
+    panel.makeKeyAndOrderFront(nil)
+    defer { panel.orderOut(nil) }
+    func key(_ window: NSWindow, back: Bool = false, escape: Bool = false) throws {
+        let character = escape ? "\u{1b}" : (back ? "\u{19}" : "\t")
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: back ? .shift : [],
+                                           timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                           characters: character, charactersIgnoringModifiers: character,
+                                           isARepeat: false, keyCode: escape ? 53 : 48) else {
+            throw CheckFailure.failed("Could not create property navigation event")
+        }
+        window.sendEvent(event)
+    }
+    func collapsed() -> Bool {
+        !state.propertiesExpanded && writer.propertiesButton.title == "プロパティを表示" &&
+        (recent.window == nil || recent.isHiddenOrHasHiddenAncestor) && !recent.optionsPanel.isVisible
+    }
+    panel.makeFirstResponder(writer.titleEditor)
+    panel.contentView?.layoutSubtreeIfNeeded()
+    let caret = NSRange(location: 2, length: 0)
+    writer.titleEditor.setSelectedRange(caret)
+    let shortHeight = panel.frame.height
+    try require(collapsed() && writer.propertiesButton.convert(writer.propertiesButton.bounds, to: nil).minY >
+                writer.bodyButton.convert(writer.bodyButton.bounds, to: nil).maxY, "Initial disclosure layout")
+    writer.propertiesButton.performClick(nil)
+    try require(state.propertiesExpanded && writer.propertiesButton.title == "プロパティを隠す" &&
+                recent.window == panel && !recent.isHiddenOrHasHiddenAncestor && panel.frame.height > shortHeight + 50,
+                "Click did not expose the rows")
+    writer.propertiesButton.performClick(nil)
+    try require(collapsed() && abs(panel.frame.height - shortHeight) < 1, "Closed list left a gap")
+    try key(panel)
+    try require(recent.optionsPanel.isVisible && state.propertiesExpanded, "Tab did not open recent items")
+    try key(recent.optionsPanel, back: true)
+    try require(collapsed() && panel.firstResponder === writer.titleEditor && writer.titleEditor.selectedRange() == caret,
+                "Shift-Tab did not return to title and caret")
+    writer.toggleBody()
+    panel.makeFirstResponder(writer.titleEditor)
+    try key(panel, back: true)
+    try require(state.propertiesExpanded && writer.urlFields.first?.currentEditor() != nil, "Reverse Tab skipped URL")
+    try key(panel)
+    try require(collapsed() && panel.firstResponder === writer.titleEditor && !writer.bodyScroll.isHidden,
+                "Tab after URL failed with body expanded")
+    try key(panel)
+    try key(recent.optionsPanel, escape: true)
+    try require(collapsed() && panel.isVisible && panel.firstResponder === writer.titleEditor,
+                "Escape in recent picker did not collapse")
+    writer.propertiesButton.performClick(nil)
+    try key(panel, escape: true)
+    try require(collapsed() && panel.isVisible && state.draft == draft, "Escape changed the draft or hid the window")
+    writer.propertiesButton.performClick(nil)
+    let first = state.selectedTabID
+    writer.newTab()
+    try require(collapsed(), "New tab inherited disclosure state")
+    try state.moveTab(from: 1, to: 0)
+    writer.switchTab(1)
+    try require(state.selectedTabID == first && state.propertiesExpanded && recent.window == panel,
+                "Disclosure did not follow its tab")
+    try state.flush()
+    let restored = try AppVerification.state(root: location)
+    try require(restored.propertiesExpanded && restored.draft == draft, "Restart lost state or input")
+    try restored.selectTab(0)
+    try require(!restored.propertiesExpanded, "State leaked into another tab")
+    print("PASS: property disclosure, keyboard loop, Escape, draft integrity, tab reorder and restart")
 }

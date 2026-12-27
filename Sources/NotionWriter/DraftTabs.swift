@@ -6,6 +6,8 @@ struct DraftTabs: Codable {
     struct Tab: Codable, Identifiable {
         let id: UUID
         var draft: Draft
+        // Missing in v1.6 and earlier. Keep presentation out of Notion and send history.
+        var propertiesExpanded: Bool?
 
         init(_ draft: Draft = Draft()) {
             id = UUID()

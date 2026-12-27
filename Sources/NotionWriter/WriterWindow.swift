@@ -80,6 +80,14 @@ final class TitleEditor: WriterTextView, NSLayoutManagerDelegate {
 final class WriterPanel: NSPanel {
     var save: (() -> Void)?
     var tabCommand: ((String) -> Void)?
+    var closeProperties: (() -> Bool)?
+
+    func handlePropertyEscape(_ event: NSEvent, responder: NSResponder?) -> Bool {
+        guard event.type == .keyDown, event.keyCode == 53, attachedSheet == nil,
+              event.modifierFlags.intersection(Shortcut.commandModifiers).isEmpty,
+              (responder as? NSTextView)?.hasMarkedText() != true else { return false }
+        return closeProperties?() == true
+    }
     var clearShortcut: (() -> Shortcut)?
     var clear: (() -> Void)?
     override var canBecomeKey: Bool { true }
@@ -115,6 +123,7 @@ final class WriterPanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if handlePropertyEscape(event, responder: firstResponder) { return }
         if event.type == .keyDown, performClearShortcut(event, responder: firstResponder) || performHistoryShortcut(event) { return }
         super.sendEvent(event)
     }
@@ -183,7 +192,9 @@ final class WriterPanel: NSPanel {
     var renderedSchema: Schema?
     var renderedDisplay: DisplayPreferences?
     var previousApp: NSRunningApplication?
+    let propertiesButton = QuietButton(title: "プロパティを表示", target: nil, action: nil)
     private let propertySection = stack(.vertical, spacing: 4)
+    private let propertyList = stack(.vertical, spacing: 4)
     let propertyPages = NSPopUpButton()
     private var rowsPerPage = 0
     private var firstPropertyIndex = 0
@@ -205,6 +216,11 @@ final class WriterPanel: NSPanel {
         panel.save = { [weak self] in self?.submit() }
         panel.tabCommand = { [weak self] key in
             if key == "t" { self?.newTab() } else { self?.closeTab() }
+        }
+        panel.closeProperties = { [weak self] in
+            guard let self, self.state.propertiesExpanded else { return false }
+            self.collapseProperties()
+            return true
         }
         panel.clearShortcut = { state.clearShortcut }
         panel.clear = { [weak self] in self?.clearInput() }
@@ -246,14 +262,21 @@ final class WriterPanel: NSPanel {
         }
         root.addArrangedSubview(titleScroll); titleScroll.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         properties.translatesAutoresizingMaskIntoConstraints = false
-        propertySection.addArrangedSubview(properties)
-        properties.widthAnchor.constraint(equalTo: propertySection.widthAnchor).isActive = true
+        propertiesButton.target = self
+        propertiesButton.action = #selector(toggleProperties)
+        propertiesButton.imagePosition = .imageLeading
+        propertiesButton.imageHugsTitle = true
+        propertySection.addArrangedSubview(propertiesButton)
+        propertySection.addArrangedSubview(propertyList)
+        propertyList.widthAnchor.constraint(equalTo: propertySection.widthAnchor).isActive = true
+        propertyList.addArrangedSubview(properties)
+        properties.widthAnchor.constraint(equalTo: propertyList.widthAnchor).isActive = true
         propertyPages.setAccessibilityLabel("プロパティの表示範囲")
         propertyPages.controlSize = .small
         propertyPages.target = self
         propertyPages.action = #selector(changePropertyPage)
         propertyPages.isHidden = true
-        propertySection.addArrangedSubview(propertyPages)
+        propertyList.addArrangedSubview(propertyPages)
         root.addArrangedSubview(propertySection)
         propertySection.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
         let actions = scaledStack(stack(.horizontal, spacing: 16))
@@ -489,24 +512,53 @@ final class WriterPanel: NSPanel {
             return false
         }
     }
+    private func updatePropertyDisclosure() {
+        let expanded = state.propertiesExpanded
+        propertyList.isHidden = !expanded
+        propertiesButton.title = expanded ? "プロパティを隠す" : "プロパティを表示"
+        propertiesButton.image = disclosureImage(expanded)
+        propertiesButton.setAccessibilityExpanded(expanded)
+    }
+
+    private func disclosureImage(_ expanded: Bool) -> NSImage? {
+        NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.right", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12 * state.display.scale, weight: .regular))
+    }
+
+    @objc func toggleProperties() {
+        if state.propertiesExpanded { collapseProperties(); return }
+        firstPropertyIndex = 0
+        state.propertiesExpanded = true
+        updatePropertyDisclosure()
+        fitContent()
+    }
+
+    private func collapseProperties() {
+        focusTitle()
+        state.propertiesExpanded = false
+        updatePropertyDisclosure()
+        fitContent()
+        titleEditor.scrollRangeToVisible(titleEditor.selectedRange())
+    }
+
     func focusProperty(_ index: Int) {
         let pickers = propertyPickers
-        pickers.forEach { $0.collapse() }
-        if index >= 0, index < pickers.count + urlFields.count, rowsPerPage > 0,
-           index / rowsPerPage != firstPropertyIndex / rowsPerPage {
-            firstPropertyIndex = index
-            fitContent()
+        guard index >= 0, index < pickers.count + urlFields.count else {
+            collapseProperties()
+            return
         }
+        guard titleEditor.isEditable else { return }
+        pickers.forEach { $0.collapse() }
+        firstPropertyIndex = index
+        if !state.propertiesExpanded {
+            state.propertiesExpanded = true
+            updatePropertyDisclosure()
+        }
+        fitContent()
         if pickers.indices.contains(index) {
-            let row = pickers[index]
-            row.focus()
-        } else if urlFields.indices.contains(index - pickers.count) {
-            let field = urlFields[index - pickers.count]
-            window?.makeFirstResponder(field)
-        } else if index >= pickers.count + urlFields.count && bodyExpanded {
-            window?.makeFirstResponder(bodyEditor)
+            pickers[index].focus()
         } else {
-            window?.makeFirstResponder(titleEditor)
+            window?.makeFirstResponder(urlFields[index - pickers.count])
         }
     }
     private func focusTitle() {
@@ -568,6 +620,7 @@ final class WriterPanel: NSPanel {
             currentTab = state.selectedTabID
             bodyExpanded = positions[state.selectedTabID]?.expanded ?? false
         }
+        if switched || renderedDisplay != state.display { updatePropertyDisclosure() }
         if loadedDraftRevision != state.draftRevision {
             loadedDraftRevision = state.draftRevision
             resettingDraft = true
@@ -617,6 +670,7 @@ final class WriterPanel: NSPanel {
             propertyPickers.forEach { $0.applyDisplay(state.display) }
             urlFields.forEach { $0.font = state.display.scaledFont(size: state.display.propertySize) }
             bodyButton.font = state.display.scaledFont(size: state.display.propertySize)
+            propertiesButton.font = bodyButton.font
             imageButton.font = bodyButton.font
             articleButton.font = bodyButton.font
             videoButton.font = bodyButton.font
@@ -682,7 +736,10 @@ final class WriterPanel: NSPanel {
         let minimumTitle = 34 * scale
         let minimumBody = bodyExpanded ? 44 * scale : 0
         let available = maximumHeight - fixedHeight - 2
-        layoutPropertyPages(available: available - minimumTitle - minimumBody)
+        if state.propertiesExpanded {
+            let disclosure = propertiesButton.fittingSize.height + propertySection.spacing
+            layoutPropertyPages(available: available - minimumTitle - minimumBody - disclosure)
+        }
         let editorSpace = available - propertySection.fittingSize.height
         let bodyReserve = bodyExpanded ? max(minimumBody, editorSpace * 0.60) : 0
         let titleBudget = max(minimumTitle, editorSpace - bodyReserve)
@@ -725,7 +782,7 @@ final class WriterPanel: NSPanel {
         guard count > 0 else { return }
         let height = state.display.propertyRowHeight
         let overflow = CGFloat(count) * height > available
-        let menuHeight = propertyPages.intrinsicContentSize.height + propertySection.spacing
+        let menuHeight = propertyPages.intrinsicContentSize.height + propertyList.spacing
         let capacity = overflow ? max(1, Int((available - menuHeight) / height)) : count
         let page = min(firstPropertyIndex, count - 1) / capacity
         let start = page * capacity
@@ -1073,9 +1130,7 @@ final class WriterPanel: NSPanel {
         imageSizeWarning.isHidden = !images.contains { $0.byteCount >= ImageAttachments.freePlanWarningBytes }
         updateThumbnails()
         bodyButton.title = bodyExpanded || !state.draft.body.isEmpty || !state.draft.images.isEmpty ? "本文" : "本文を追加"
-        let direction = bodyExpanded ? "chevron.down" : "chevron.right"
-        let symbol = NSImage.SymbolConfiguration(pointSize: 12 * state.display.scale, weight: .regular)
-        bodyButton.image = NSImage(systemSymbolName: direction, accessibilityDescription: nil)?.withSymbolConfiguration(symbol)
+        bodyButton.image = disclosureImage(bodyExpanded)
     }
     @objc func toggleBody() {
         bodyExpanded.toggle()
