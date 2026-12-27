@@ -16,20 +16,30 @@ extension AppVerification {
         func checkPosition(_ action: String) throws {
             let frame = panel.frame
             let target = panel.screen!.visibleFrame.midY + panel.screen!.visibleFrame.height * 0.08
-            let center = min(target, visible.maxY - 20 - frame.height / 2)
+            let center = min(target, visible.maxY - frame.height / 2)
             try require(abs(frame.midY - center) <= 1 && abs(frame.midX - visible.midX) <= 1,
                         "Tab position after \(action): got \(frame.midY), expected \(center)")
         }
 
         writer.titleEditor.insertText(String(repeating: "長いメモです。\n", count: 180),
                                       replacementRange: NSRange(location: 0, length: 0))
-        try require(abs(panel.frame.height - (visible.height - 40)) <= 2, "Long tab should fill available height")
-        try require(panel.frame.minY >= panel.screen!.frame.minY + 109.5, "Dock clearance")
+        try require(abs(panel.frame.height - visible.height) <= 2, "Long tab should fill available height")
+        func checkMargins() throws {
+            let screen = panel.screen!
+            try require(panel.frame.minY >= screen.frame.minY + 109.5, "Dock clearance")
+            try require(panel.frame.maxY <= screen.frame.maxY - 109.5, "Top clearance")
+        }
+        try checkMargins()
+        writer.toggleBody()
+        try checkMargins()
+        writer.toggleBody()
+        try checkMargins()
         writer.toggleTabs()
         writer.newTab()
         try checkPosition("new tab")
         writer.switchTab(0)
         try checkPosition("long tab")
+        try checkMargins()
         writer.switchTab(1)
         try checkPosition("empty tab")
         let top = panel.frame.maxY
@@ -42,13 +52,17 @@ extension AppVerification {
         var display = state.display
         display.fixedPosition = false
         state.setDisplay(display)
-        panel.setFrameTopLeftPoint(NSPoint(x: panel.frame.minX, y: visible.maxY - 55))
+        panel.setFrameTopLeftPoint(NSPoint(x: panel.frame.minX, y: panel.screen!.visibleFrame.maxY))
+        writer.fitContent()
+        try checkMargins()
+        panel.setFrameTopLeftPoint(NSPoint(x: panel.frame.minX, y: visible.maxY - 35))
         let freeTop = panel.frame.maxY
         writer.newTab()
         try require(abs(panel.frame.maxY - freeTop) <= 1, "Free placement changed on tab creation")
         writer.switchTab(0)
         try require(abs(panel.frame.maxY - freeTop) <= 1, "Free placement changed on tab switch")
-        print("PASS: tab window position, long/empty/short tabs, Dock clearance, typing and free placement")
+        try checkMargins()
+        print("PASS: long/empty/short tabs, top and Dock clearance, body, typing and free placement")
     }
 
     @MainActor static func verifyTabs(root: URL) async throws {

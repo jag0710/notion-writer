@@ -427,11 +427,18 @@ final class WriterPanel: NSPanel {
         for button in [sendButton, pendingButton, clearButton] { button.font = footerFont }
         fittingContent = false
     }
-    // Leave room even for an auto-hidden Dock. Layout adds a further 20 pt inset.
+    // Measure both margins from the physical screen edges. Count the menu bar
+    // and Dock toward the clearance while retaining a gap from visible system UI.
     static func usableFrame(_ screen: NSScreen) -> NSRect {
         let visible = screen.visibleFrame
-        let bottom = max(visible.minY, screen.frame.minY + 90)
-        return NSRect(x: visible.minX, y: bottom, width: visible.width, height: visible.maxY - bottom)
+        let clearance: CGFloat = 110
+        let bottom = max(visible.minY + 20, screen.frame.minY + clearance)
+        let top = min(visible.maxY - 20, screen.frame.maxY - clearance)
+        return NSRect(x: visible.minX, y: bottom, width: visible.width, height: top - bottom)
+    }
+
+    private func outsideVerticalBounds(_ frame: NSRect, in available: NSRect) -> Bool {
+        frame.minY < available.minY - 0.5 || frame.maxY > available.maxY + 0.5
     }
 
     private func positionAtFixedLocation(on screen: NSScreen? = nil) {
@@ -441,12 +448,13 @@ final class WriterPanel: NSPanel {
         let x = visible.midX - window.frame.width / 2
         let y = target.visibleFrame.midY + target.visibleFrame.height * 0.08 - window.frame.height / 2
         fittingContent = true
-        window.setFrameOrigin(NSPoint(x: max(visible.minX + 16, min(x, visible.maxX - window.frame.width - 16)), y: max(visible.minY + 20, min(y, visible.maxY - window.frame.height - 20))))
+        window.setFrameOrigin(NSPoint(x: max(visible.minX + 16, min(x, visible.maxX - window.frame.width - 16)),
+                                         y: max(visible.minY, min(y, visible.maxY - window.frame.height))))
         fittingContent = false
     }
     func windowDidMove(_ notification: Notification) {
         guard !fittingContent, !state.display.fixedPosition, let window, window.isVisible else { return }
-        if let screen = window.screen, window.frame.minY < Self.usableFrame(screen).minY + 19.5 {
+        if let screen = window.screen, outsideVerticalBounds(window.frame, in: Self.usableFrame(screen)) {
             fitContent()
         }
         UserDefaults.standard.set(NSStringFromPoint(window.frame.origin), forKey: "writerFreeOrigin")
@@ -776,7 +784,7 @@ final class WriterPanel: NSPanel {
         defer { fittingContent = false }
         content.layoutSubtreeIfNeeded()
         let visible = (window.screen ?? NSScreen.main).map(Self.usableFrame) ?? NSRect(x: 0, y: 0, width: 1200, height: 900)
-        var maximumHeight = visible.height - 40
+        var maximumHeight = visible.height
         let sections = rootStack.arrangedSubviews.filter { !$0.isHidden }
         let otherSections = sections.filter { $0 !== propertySection && $0 !== rootStack.arrangedSubviews.first && $0 !== bodyScroll }
         let sectionSpacing = titleToPropertiesSpacing + CGFloat(max(0, sections.count - 2)) * rootStack.spacing
@@ -788,7 +796,7 @@ final class WriterPanel: NSPanel {
         // When freely placed, scroll the title before moving the user's top edge.
         if !state.display.fixedPosition && !bodyExpanded && !state.propertiesExpanded {
             let minimum = max(180 * scale, fixedHeight + minimumTitle + propertySection.fittingSize.height + 2)
-            maximumHeight = min(maximumHeight, max(minimum, window.frame.maxY - visible.minY - 20))
+            maximumHeight = min(maximumHeight, max(minimum, window.frame.maxY - visible.minY))
         }
         let available = maximumHeight - fixedHeight - 2
         if state.propertiesExpanded {
@@ -811,11 +819,12 @@ final class WriterPanel: NSPanel {
         content.layoutSubtreeIfNeeded()
         let height = min(maximumHeight, max(180 * state.display.scale, rootStack.fittingSize.height + barHeight + 36 * state.display.scale))
         let width = min(visible.width - 32, max(preferredWidth, content.bounds.width))
-        let top = bodyExpanded ? visible.maxY - 20 : min(window.frame.maxY, visible.maxY - 20)
+        let top = bodyExpanded ? visible.maxY : min(window.frame.maxY, visible.maxY)
         let x = min(max(window.frame.minX, visible.minX + 16), visible.maxX - width - 16)
-        let y = max(visible.minY + 20, top - height)
+        let y = max(visible.minY, top - height)
         let frame = NSRect(x: x, y: y, width: width, height: height)
-        if abs(window.frame.width - width) > 0.5 || abs(window.frame.height - height) > 0.5 || window.frame.minY < visible.minY + 19.5 || window.frame.maxY > visible.maxY {
+        if abs(window.frame.width - width) > 0.5 || abs(window.frame.height - height) > 0.5 ||
+            outsideVerticalBounds(window.frame, in: visible) {
             window.setFrame(frame, display: true)
         }
     }
