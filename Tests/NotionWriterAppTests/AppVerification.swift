@@ -165,6 +165,7 @@ final class OfflineProtocol: URLProtocol {
                 try await verifyConversationSamples(Array(CommandLine.arguments.dropFirst(2)), root: root)
                 return
             }
+            try verifyTabWindowPosition(root: root)
             try await verifyTabs(root: root)
             try await verifySafari(root: root)
             try verifyTitleLineSpacing(root: root)
