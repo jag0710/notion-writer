@@ -4,16 +4,19 @@ struct DisplayPreferences: Codable, Equatable {
     static let defaultTitleLineSpacing: Double = 4
     static let maximumTitleLineSpacing: Double = 16
     var fontName: String? = nil
-    var titleSize: Double = 20
+    var titleSize: Double = 18
     var titleLineSpacing: Double = Self.defaultTitleLineSpacing
     var bodySize: Double = 15
     var propertySize: Double = 12
 
-    var overallPercent: Double = 100
+    var overallPercent: Double = 115
     var fixedPosition: Bool = true
     // The former 120% appearance is the new 100% baseline.
     var sizeBaselineVersion: Int = 2
     var scale: CGFloat { 1.2 * CGFloat(overallPercent / 100) }
+    var propertyRowHeight: CGFloat { max(21, CGFloat(propertySize + 9)) * scale }
+    func writerWidth(available: CGFloat) -> CGFloat { min(1078 * scale, available - 48) }
+
     var scaledTitleLineSpacing: CGFloat { CGFloat(titleLineSpacing) * scale }
 
     init() {}
@@ -41,29 +44,18 @@ struct DisplayPreferences: Codable, Equatable {
     static func load(from preferences: UserDefaults) -> DisplayPreferences {
         guard let data = preferences.data(forKey: "displayPreferences"),
               let value = try? JSONDecoder().decode(Self.self, from: data) else {
-            preferences.set(true, forKey: "displayDefault20Migrated")
             return Self()
         }
-        var migrated = value.normalized()
-        if !preferences.bool(forKey: "displayDefault20Migrated") {
-            if migrated.titleSize == 18 { migrated.titleSize = 20 }
-            preferences.set(true, forKey: "displayDefault20Migrated")
-        }
-        if !preferences.bool(forKey: "compactPropertiesMigrated") {
-            if migrated.propertySize == 14 { migrated.propertySize = 12 }
-            preferences.set(true, forKey: "compactPropertiesMigrated")
-        }
-        migrated.save(to: preferences)
-        return migrated
+        return value.normalized()
     }
     func normalized() -> DisplayPreferences {
         var value = self
-        value.titleSize = min(36, max(10, titleSize.isFinite ? titleSize : 20))
+        value.titleSize = min(36, max(10, titleSize.isFinite ? titleSize : 18))
         let spacing = titleLineSpacing.isFinite ? titleLineSpacing.rounded() : Self.defaultTitleLineSpacing
         value.titleLineSpacing = min(Self.maximumTitleLineSpacing, max(0, spacing))
         value.bodySize = min(30, max(10, bodySize.isFinite ? bodySize : 15))
         value.propertySize = min(24, max(10, propertySize.isFinite ? propertySize : 12))
-        value.overallPercent = min(150, max(75, overallPercent.isFinite ? overallPercent.rounded() : 100))
+        value.overallPercent = min(150, max(75, overallPercent.isFinite ? overallPercent.rounded() : 115))
         return value
     }
     func save(to preferences: UserDefaults) {

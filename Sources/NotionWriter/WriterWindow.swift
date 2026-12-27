@@ -174,7 +174,7 @@ final class WriterPanel: NSPanel {
         row.activated = { [weak self] in self?.focusProperty(0) }
         row.move = { [weak self] back in self?.focusProperty(back ? -1 : 1) }
         row.exitToTitle = { [weak self] in self?.focusTitle() }
-        row.recall = { [weak self] input in self?.applyRecentPropertyInput(input) }
+        row.recall = { [weak self] input, mode in self?.applyRecentPropertyInput(input, mode: mode) }
         row.saveRequested = { [weak self] in self?.submit() }
         return row
     }()
@@ -194,7 +194,7 @@ final class WriterPanel: NSPanel {
     private var scaledStacks: [(NSStackView, CGFloat)] = []
     init(state: AppState) {
         self.state = state
-        preferredWidth = min(980 * state.display.scale, (NSScreen.main?.visibleFrame.width ?? 1200) - 48)
+        preferredWidth = state.display.writerWidth(available: NSScreen.main?.visibleFrame.width ?? 1200)
         let panel = WriterPanel(contentRect: NSRect(x: 0, y: 0, width: preferredWidth, height: 500), styleMask: [.borderless,.resizable], backing: .buffered, defer: false)
         panel.title = "Notion Writer"; panel.titleVisibility = .hidden; panel.titlebarAppearsTransparent = true; panel.backgroundColor = .clear; panel.isOpaque = false; panel.hasShadow = true; panel.isMovableByWindowBackground = true; panel.appearance = NSAppearance(named: .aqua); panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = false
         panel.isFloatingPanel = true; panel.level = .floating; panel.collectionBehavior = [.moveToActiveSpace,.fullScreenAuxiliary]
@@ -215,6 +215,12 @@ final class WriterPanel: NSPanel {
         tabBar.add.action = #selector(newTab)
         tabBar.close.target = self
         tabBar.close.action = #selector(closeTab)
+        tabBar.move = { [weak self] source, destination in
+            guard let self, self.window?.attachedSheet == nil,
+                  (self.window?.firstResponder as? NSTextView)?.hasMarkedText() != true else { return }
+            do { try self.state.moveTab(from: source, to: destination) }
+            catch { self.showError(error) }
+        }
         tabBar.select = { [weak self] index in self?.switchTab(index) }
         content.addSubview(tabBar)
         tabBarHeight = tabBar.heightAnchor.constraint(equalToConstant: 0)
@@ -358,7 +364,7 @@ final class WriterPanel: NSPanel {
             rootStack.setCustomSpacing(titleToPropertiesSpacing, after: titleScroll)
         }
         content.layer?.cornerRadius = 14 * scale
-        preferredWidth = min(980 * scale, ((window.screen ?? NSScreen.main)?.visibleFrame.width ?? 1200) - 48)
+        preferredWidth = state.display.writerWidth(available: (window.screen ?? NSScreen.main)?.visibleFrame.width ?? 1200)
         minimumWidth.constant = preferredWidth
         window.contentMinSize = NSSize(width: preferredWidth, height: 180 * scale)
         window.setContentSize(NSSize(width: preferredWidth, height: window.frame.height))
@@ -430,6 +436,7 @@ final class WriterPanel: NSPanel {
         orderOut()
     }
     private func orderOut() {
+        tabBar.cancelDrag()
         window?.orderOut(nil)
         previousApp?.activate(options: [])
     }
@@ -498,10 +505,11 @@ final class WriterPanel: NSPanel {
         window?.makeFirstResponder(titleEditor)
     }
 
-    func applyRecentPropertyInput(_ input: RecentPropertyInput) {
+    func applyRecentPropertyInput(_ input: RecentPropertyInput, mode: RecentPropertyInput.Mode) {
         guard titleEditor.isEditable, !state.importingImages else { return }
         let available = input.available(in: state.visibleSchema)
-        state.draft.tags = available.tags
+        guard !available.tags.isEmpty else { return }
+        state.draft.tags = available.applying(to: state.draft.tags, mode: mode)
         state.edited()
         update()
         focusTitle()
@@ -509,6 +517,7 @@ final class WriterPanel: NSPanel {
 
     @objc func toggleTabs() {
         propertyPickers.forEach { $0.collapse() }
+        tabBar.cancelDrag()
         tabBar.isHidden.toggle()
         tabBar.revealSelection()
         update()
@@ -577,7 +586,7 @@ final class WriterPanel: NSPanel {
         pendingButton.isHidden = !state.draft.submissionPending
         updateFooterActions()
         let schema = state.visibleSchema
-        if renderedSchema?.properties != schema.properties || renderedSchema?.dataSourceID != schema.dataSourceID || renderedDisplay?.overallPercent != state.display.overallPercent {
+        if renderedSchema?.properties != schema.properties || renderedSchema?.dataSourceID != schema.dataSourceID || renderedDisplay?.overallPercent != state.display.overallPercent || renderedDisplay?.propertySize != state.display.propertySize {
             rebuildProperties(schema); renderedSchema = schema
         }
         for (row, property) in zip(tagRows, schema.tags) {
@@ -658,7 +667,7 @@ final class WriterPanel: NSPanel {
         let otherSections = sections.filter { $0 !== propertyScroll && $0 !== rootStack.arrangedSubviews.first && $0 !== bodyScroll }
         let sectionSpacing = titleToPropertiesSpacing + CGFloat(max(0, sections.count - 2)) * rootStack.spacing
         let fixedHeight = barHeight + 36 * state.display.scale + sectionSpacing + otherSections.reduce(CGFloat(0)) { $0 + $1.fittingSize.height }
-        let naturalProperties = max(26 * state.display.scale, properties.fittingSize.height + 2 * state.display.scale)
+        let naturalProperties = max(state.display.propertyRowHeight, properties.fittingSize.height + 2 * state.display.scale)
         // Keep the properties usable while giving long notes most of the available height.
         let reservedProperties = min(naturalProperties, max(86 * state.display.scale, maximumHeight * 0.30))
         let minimumBody = bodyExpanded ? maximumHeight * 0.52 : 0
@@ -720,11 +729,11 @@ final class WriterPanel: NSPanel {
         for property in schema.urls {
             let row = stack(.horizontal, spacing: 2 * state.display.scale)
             let icon = NSImageView(); icon.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil); icon.contentTintColor = WriterStyle.muted
-            icon.widthAnchor.constraint(equalToConstant: 16 * state.display.scale).isActive = true; icon.heightAnchor.constraint(equalToConstant: 18 * state.display.scale).isActive = true
+            icon.widthAnchor.constraint(equalToConstant: 14 * state.display.scale).isActive = true; icon.heightAnchor.constraint(equalToConstant: 16 * state.display.scale).isActive = true
             let field = NSTextField(); field.placeholderString = property.name + "を追加"; field.stringValue = state.draft.urls[property.id] ?? ""
             field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
             field.font = state.display.scaledFont(size: state.display.propertySize); field.identifier = .init(property.id); field.delegate = self
-            row.addArrangedSubview(icon); row.addArrangedSubview(field); row.heightAnchor.constraint(greaterThanOrEqualToConstant: max(26, CGFloat(state.display.propertySize + 10)) * state.display.scale).isActive = true
+            row.addArrangedSubview(icon); row.addArrangedSubview(field); row.heightAnchor.constraint(greaterThanOrEqualToConstant: state.display.propertyRowHeight).isActive = true
             properties.addArrangedSubview(row); row.widthAnchor.constraint(equalTo: properties.widthAnchor).isActive = true
             field.trailingAnchor.constraint(equalTo: row.trailingAnchor).isActive = true; urlFields.append(field)
         }

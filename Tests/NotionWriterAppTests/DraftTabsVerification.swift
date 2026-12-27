@@ -25,7 +25,7 @@ extension AppVerification {
         try require(settingsOpened, "Gear did not call settings")
         writer.tabsButton.performClick(nil)
         panel.contentView?.layoutSubtreeIfNeeded()
-        try require(!writer.tabBar.isHidden && writer.tabBar.frame.height == 30 && writer.tabBar.close.isHidden,
+        try require(!writer.tabBar.isHidden && abs(writer.tabBar.frame.height - 25 * state.display.scale) < 1 && writer.tabBar.close.isHidden,
                     "Tab controls missing or oversized")
         writer.toggleBody()
         writer.tabBar.add.performClick(nil)
@@ -37,6 +37,50 @@ extension AppVerification {
         writer.bodyEditor.insertText(note, replacementRange: NSRange(location: 0, length: 0))
         let second = state.draft
         try require(second.body == note && second.title == "二番目", "Editing second tab failed")
+        panel.contentView?.layoutSubtreeIfNeeded()
+        func drag(_ source: Int, _ destination: Int, cancel: Bool = false) throws {
+            let buttons = writer.tabBar.buttons
+            func event(_ type: NSEvent.EventType, _ index: Int) throws -> NSEvent {
+                let button = buttons[index]
+                let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+                guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                                     windowNumber: panel.windowNumber, context: nil,
+                                                     eventNumber: 0, clickCount: 1, pressure: 1) else {
+                    throw CheckFailure.failed("Missing drag event")
+                }
+                return event
+            }
+            let down = try event(.leftMouseDown, source)
+            let dragged = try event(.leftMouseDragged, destination)
+            let up = try event(.leftMouseUp, destination)
+            let ids = state.tabs.map(\.id)
+            panel.sendEvent(down)
+            panel.sendEvent(dragged)
+            try require(state.tabs.map(\.id) == ids, "Drag committed before mouse-up")
+            if cancel {
+                let outside = NSEvent.mouseEvent(with: .leftMouseUp, location: NSPoint(x: 100, y: 200),
+                                                 modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
+                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+                panel.sendEvent(outside)
+            } else { panel.sendEvent(up) }
+        }
+        let active = state.selectedTabID
+        try drag(0, 1, cancel: true)
+        try require(state.tabs.map(\.draft) == [old, second], "Outside drop changed order")
+        try drag(0, 1)
+        let reordered = try Self.state(root: location)
+        try require(reordered.tabs.map(\.draft) == [second, old] && reordered.selectedTabID == active &&
+                    state.selectedIndex == 0 && writer.bodyEditor.string == note && writer.titleEditor.editHistory.canUndo,
+                    "Inactive tab drag changed selection, contents, undo or persisted order")
+        try drag(0, 1)
+        try require(state.tabs.map(\.draft) == [old, second] && state.selectedTabID == active &&
+                    state.selectedIndex == 1, "Moving the selected tab lost its identity")
+        try drag(1, 0)
+        try require(state.tabs.map(\.draft) == [second, old] && state.selectedIndex == 0, "Left drag failed")
+        try state.moveTab(from: 0, to: 1)
+        try state.moveTab(from: 1, to: 2)
+        try require(state.selectedTabID == active && state.selectedIndex == 1, "Invalid move changed selection")
+        print("PASS: mouse drag of active and inactive tabs, cancellation, undo and persisted order")
         writer.tabBar.buttons[0].performClick(nil)
         try require(state.draft == old && writer.titleEditor.string == old.title && !writer.bodyScroll.isHidden &&
                     writer.bodyEditor.string.contains("最初の本文") && !writer.titleEditor.editHistory.canUndo,
@@ -64,6 +108,7 @@ extension AppVerification {
         try require(state.tabs.count == 2 && state.draft.submissionPending, "Pending draft was closed")
         state.draft.submissionPending = false
         state.importingImages = true
+        try state.moveTab(from: 1, to: 0)
         try state.selectTab(0)
         try state.newTab()
         try require(state.selectedIndex == 1 && state.tabs.count == 2, "Switched during import")
@@ -83,6 +128,16 @@ extension AppVerification {
         let alternative = try Self.state(root: location, destination: other)
         try alternative.restore(record.id)
         try require(alternative.tabs.count == 1 && alternative.draft.isEmpty, "Restored into different destination")
+        let many = try Self.state(root: root.appendingPathComponent("many-tabs"))
+        for index in 0..<6 {
+            if index > 0 { try many.newTab() }
+            many.draft.title = String(index)
+        }
+        try many.selectTab(3)
+        try many.moveTab(from: 0, to: 5)
+        try many.moveTab(from: 4, to: 1)
+        try require(many.tabs.map(\.draft.title) == ["1", "5", "2", "3", "4", "0"] &&
+                    many.selectedIndex == 3 && many.draft.title == "3", "Crossing several tabs lost focus")
         let preview = try AppState(qa: true, dataRoot: root.appendingPathComponent("local-clear"))
         preview.draft = old
         try preview.clearDraft()
